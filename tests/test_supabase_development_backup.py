@@ -34,6 +34,24 @@ class DevelopmentBackupTests(unittest.TestCase):
         self.identity = dict(database="postgres", schema="public", role="fixture",
                              session_role="fixture", read_only="on", version="170011")
 
+    def test_powershell_launcher_uses_current_checkpoint_by_default(self):
+        launcher = (
+            ROOT / "scripts" / "supabase_development_backup.ps1"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn(
+            "[ValidateSet('9e45f7e7aa32', 'd2b7a4e9310c')]",
+            launcher,
+        )
+        self.assertIn(
+            "[string]$ExpectedRevision = 'd2b7a4e9310c'",
+            launcher,
+        )
+        self.assertIn(
+            "--expected-revision $ExpectedRevision",
+            launcher,
+        )
+
     def test_rejects_production_unexpected_host_and_wrong_port(self):
         for host, port in ((f"db.{backup.catalog.PRODUCTION}.supabase.co", 5432),
                            ("example.invalid", 5432), (self.host, 9999)):
