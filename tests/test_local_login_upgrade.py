@@ -1,3 +1,4 @@
+
 import pytest
 from flask_migrate import upgrade
 from sqlalchemy import text
@@ -35,11 +36,24 @@ def test_upgrading_old_sqlite_restores_login_and_preserves_account(tmp_path):
 
     with app.app_context():
         upgrade(revision="db71a6e5c902")
-        assert db.session.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "db71a6e5c902"
-        indexes = {row[1]: (row[2], row[4]) for row in db.session.execute(text("PRAGMA index_list(payments)"))}
+        assert db.session.execute(
+            text("SELECT version_num FROM alembic_version")
+        ).scalar_one() == "db71a6e5c902"
+
+        indexes = {
+            row[1]: (row[2], row[4])
+            for row in db.session.execute(text("PRAGMA index_list(payments)"))
+        }
         assert indexes["uq_payments_verified_transfer"] == (1, 1)
         assert indexes["ix_payments_transfer_claim"] == (0, 0)
         assert db.session.execute(text("PRAGMA foreign_key_check")).all() == []
+
+        # Upgrade to the current schema before loading the current User model.
+        upgrade(revision="6d91c4a8e2f0")
+        assert db.session.execute(
+            text("SELECT version_num FROM alembic_version")
+        ).scalar_one() == "6d91c4a8e2f0"
+
         user = db.session.get(User, 42)
         assert user.check_password(PASSWORD)
         assert user.leaderboard_opt_in is False
@@ -77,11 +91,13 @@ def test_login_preserves_permissions(login_app, roles, is_admin, pending):
         if pending:
             db.session.add(RoleApplication(user_id=user.id, role=pending, bio="Qualification evidence", status="pending"))
         db.session.commit()
+
     client = login_app.test_client()
     response = client.post("/api/auth/login", json={
         "email": " LOGIN@example.test ", "password": PASSWORD,
         "roles": ["mentor", "coach"], "is_admin": True,
     })
+
     assert response.status_code == 200
     assert set(response.json["user"]["roles"]) == set(roles)
     assert response.json["redirect"] == ("/admin/dashboard" if is_admin else "/dashboard")
@@ -102,7 +118,9 @@ def test_login_rejects_bad_credentials_inactive_accounts_and_non_objects(login_a
         ("inactive@example.test", PASSWORD, 403),
     ):
         assert client.post("/api/auth/login", json={"email": email, "password": password}).status_code == status
+
     for payload in (["email"], "not an object", True):
         assert client.post("/api/auth/login", json=payload).status_code == 400
+
     with client.session_transaction() as session:
         assert "_user_id" not in session

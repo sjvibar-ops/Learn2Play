@@ -1,4 +1,5 @@
 import json
+import secrets
 from sqlalchemy import event, DDL
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -26,6 +27,15 @@ class User(UserMixin, db.Model):
     display_name = db.Column(db.String(80), nullable=False)
     email = db.Column(db.String(120), unique=True, nullable=False, index=True)
     password_hash = db.Column(db.String(256), nullable=False)
+
+    # False for accounts that authenticate exclusively through social providers.
+    # Existing accounts retain local password authentication by default.
+    has_local_password = db.Column(
+        db.Boolean,
+        nullable=False,
+        default=True,
+        server_default=db.true(),
+    )
 
     # Roles: student, mentor (Teacher), and/or coach
     roles_json = db.Column(db.Text, nullable=False, default='["student"]')
@@ -86,8 +96,18 @@ class User(UserMixin, db.Model):
 
     def set_password(self, password):
         self.password_hash = generate_password_hash(password)
+        self.has_local_password = True
+
+    def set_unusable_password(self):
+        """Give a social-only account a credential that cannot be used to log in."""
+        random_credential = secrets.token_urlsafe(48)
+        self.password_hash = generate_password_hash(random_credential)
+        self.has_local_password = False
 
     def check_password(self, password):
+        if not self.has_local_password:
+            return False
+
         return check_password_hash(self.password_hash, password)
 
     def __repr__(self):
@@ -628,6 +648,52 @@ class DiscordAccount(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     discord_id = db.Column(db.String(32), nullable=False, unique=True)
     linked_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+
+
+class SocialAccount(db.Model):
+    """A Google, Discord, or Apple identity connected to a Learn2Play account."""
+
+    __tablename__ = "social_accounts"
+
+    id = db.Column(db.Integer, primary_key=True)
+
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    provider = db.Column(db.String(16), nullable=False)
+    provider_user_id = db.Column(db.String(255), nullable=False)
+
+    created_at = db.Column(
+        db.DateTime,
+        nullable=False,
+        default=utcnow,
+    )
+
+    __table_args__ = (
+        db.UniqueConstraint(
+            "provider",
+            "provider_user_id",
+            name="uq_social_account_provider_identity",
+        ),
+        db.UniqueConstraint(
+            "user_id",
+            "provider",
+            name="uq_social_account_user_provider",
+        ),
+        db.CheckConstraint(
+            "provider IN ('google', 'discord', 'apple')",
+            name="ck_social_account_provider",
+        ),
+        db.CheckConstraint(
+            "length(trim(provider_user_id)) > 0",
+            name="ck_social_account_provider_user_id",
+        ),
+    )
+
 
 class DiscordRoom(db.Model):
     __tablename__ = "discord_rooms"
