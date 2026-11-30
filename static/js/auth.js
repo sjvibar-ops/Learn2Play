@@ -11,6 +11,7 @@
   const btnLabel = $("btnLabel");
   const note = $("note");
   const eyeBtn = $("eyeBtn");
+  const googleSignIn = $("googleSignIn");
   const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
   // ---------- helpers ----------
@@ -52,6 +53,7 @@
     note.textContent = message;
     note.style.color = type === "error" ? "var(--danger)" : "var(--green)";
   }
+
   const clearNote = () => (note.textContent = "");
 
   // ---------- password visibility ----------
@@ -64,14 +66,29 @@
     eyeBtn.setAttribute("aria-pressed", String(show));
   });
 
-  // ---------- submit ----------
+  // ---------- Google sign-in ----------
+  if (googleSignIn) {
+    googleSignIn.addEventListener("click", () => {
+      googleSignIn.disabled = true;
+      googleSignIn.setAttribute("aria-busy", "true");
+      showNote("Connecting to Google...", "success");
+      window.location.assign("/api/auth/google/start");
+    });
+  }
+
+  // ---------- password login ----------
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (submit.disabled) return;
     clearNote();
 
-    if (!EMAIL_RE.test(email.value.trim())) return showNote("Please enter a valid email address.");
-    if (!password.value) return showNote("Please enter your password.");
+    if (!EMAIL_RE.test(email.value.trim())) {
+      return showNote("Please enter a valid email address.");
+    }
+
+    if (!password.value) {
+      return showNote("Please enter your password.");
+    }
 
     submit.disabled = true;
     form.setAttribute("aria-busy", "true");
@@ -100,6 +117,7 @@
           // The Flask session still works if localStorage is unavailable.
         }
       }
+
       showNote("Logged in successfully!", "success");
       window.location.assign("/dashboard");
     } catch (error) {
@@ -112,6 +130,7 @@
     }
   });
 
+  // ---------- forgot password ----------
   $("forgot").addEventListener("click", (event) => {
     event.preventDefault();
     showNote("Password reset isn't available yet.");

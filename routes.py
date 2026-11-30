@@ -497,7 +497,12 @@ def home():
 
 @main.route("/auth")
 def auth_page():
-    return render_template("auth.html")
+    return render_template(
+        "auth.html",
+        google_sign_in_enabled=current_app.config.get(
+            "GOOGLE_SIGN_IN_ENABLED", False
+        ),
+    )
 
 
 @main.route("/register")

@@ -207,3 +207,24 @@ def test_blank_provider_identity_is_rejected(social_app, provider_user_id):
             db.session.commit()
 
         db.session.rollback()
+
+
+def test_social_only_account_cannot_login_with_local_password(social_app):
+    with social_app.app_context():
+        user = create_user(1, "social-only-login@example.test")
+        user.set_unusable_password()
+
+        db.session.add(user)
+        db.session.commit()
+
+    client = social_app.test_client()
+
+    response = client.post("/api/auth/login", json={
+        "email": "social-only-login@example.test",
+        "password": PASSWORD,
+    })
+
+    assert response.status_code == 401
+
+    with client.session_transaction() as session:
+        assert "_user_id" not in session

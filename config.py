@@ -39,6 +39,14 @@ class Config:
     DISCORD_GUILD_ID = os.environ.get("DISCORD_GUILD_ID")
     DISCORD_BOT_TOKEN = os.environ.get("DISCORD_BOT_TOKEN")
 
+    # Google sign-in is disabled unless explicitly enabled.
+    GOOGLE_SIGN_IN_ENABLED = (
+        os.environ.get("GOOGLE_SIGN_IN_ENABLED", "").strip().lower() == "true"
+    )
+    GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+    GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
+    GOOGLE_REDIRECT_URI = os.environ.get("GOOGLE_REDIRECT_URI", "").strip()
+
     # Production hosts must provide a stable, high-entropy secret explicitly.
     # Local development gets a process-local secret unless one is supplied.
     app_environment = os.environ.get("APP_ENV", "development").strip().lower()

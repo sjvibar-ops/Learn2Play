@@ -73,25 +73,23 @@ def create_app(config_overrides=None):
     # Register application routes
     if __package__:
         from .routes import main
-    else:
-        from routes import main
-    app.register_blueprint(main)
-    if __package__:
         from .payments import payments
-    else:
-        from payments import payments
-    app.register_blueprint(payments)
-    if __package__:
         from .discord_accounts import discord
-    else:
-        from discord_accounts import discord
-    app.register_blueprint(discord)
-    if __package__:
+        from .google_accounts import google
         from .discord_rooms import rooms
         from .reschedules import reschedules
     else:
+        from routes import main
+        from payments import payments
+        from discord_accounts import discord
+        from google_accounts import google
         from discord_rooms import rooms
         from reschedules import reschedules
+
+    app.register_blueprint(main)
+    app.register_blueprint(payments)
+    app.register_blueprint(discord)
+    app.register_blueprint(google)
     app.register_blueprint(rooms)
     app.register_blueprint(reschedules)
 
