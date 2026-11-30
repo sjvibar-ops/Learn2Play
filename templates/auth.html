@@ -104,16 +104,33 @@
         <button class="primary" id="submit" type="submit"><span id="btnLabel">Log in</span></button>
       </form>
 
-      {% if google_sign_in_enabled %}
       <div class="divider"><span>or continue with</span></div>
+
       <div class="socials">
+        {% if google_sign_in_enabled %}
         <button class="social" id="googleSignIn" type="button">
           <span class="mark m-g">G</span>Google
         </button>
-        <button class="social" type="button"><span class="mark m-d">D</span>Discord</button>
-        <button class="social" type="button"><span class="mark m-a"></span>Apple</button>
+        {% endif %}
+
+        <button class="social" type="button" disabled
+                aria-label="Discord sign-in coming soon">
+          <span class="mark m-d">D</span>
+          <span class="social-copy">
+            <span>Discord</span>
+            <small class="social-status">Coming soon</small>
+          </span>
+        </button>
+
+        <button class="social" type="button" disabled
+                aria-label="Apple sign-in coming soon">
+          <span class="mark m-a"></span>
+          <span class="social-copy">
+            <span>Apple</span>
+            <small class="social-status">Coming soon</small>
+          </span>
+        </button>
       </div>
-      {% endif %}
 
       <p class="switch">New to Learn2Play? <a href="{{ url_for('main.register_page') }}">Create an account</a></p>
       <p class="form-note" id="note" role="status" aria-live="polite"></p>

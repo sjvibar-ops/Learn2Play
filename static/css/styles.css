@@ -288,6 +288,27 @@ input  { font: inherit; }
   transition: border-color 0.18s, color 0.18s;
 }
 .social:hover { border-color: var(--purple); color: var(--txt); }
+.social-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.2;
+}
+
+.social-status {
+  color: var(--txt3);
+  font-size: 10px;
+}
+
+.social:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.social:disabled:hover {
+  border-color: var(--line);
+  color: var(--txt2);
+}
 .mark {
   width: 20px; height: 20px;
   border-radius: 50%;
