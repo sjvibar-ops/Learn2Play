@@ -1413,7 +1413,11 @@ def get_registered_tutors():
                 "reviews": 0,
             })
 
-    return jsonify({"ok": True, "tutors": tutors})
+    response = jsonify({"ok": True, "tutors": tutors})
+    # Approvals can change this directory at any time; don't let a browser or
+    # intermediary keep serving a stale educator list.
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @main.route("/api/account/export", methods=["GET"])

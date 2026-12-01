@@ -119,6 +119,7 @@
     </main>
   </div>
 
+  {% if not current_user.is_admin and 'mentor' not in current_user.roles and 'coach' not in current_user.roles %}
   <aside class="provider-application-callout" aria-label="Mentor and coach applications">
     <div>
       <strong>Ready to teach or coach?</strong>
@@ -126,6 +127,7 @@
     </div>
     <a href="{{ url_for('main.settings') }}#roles">Manage applications <span aria-hidden="true">→</span></a>
   </aside>
+  {% endif %}
 
   <script>window.L2UserId = {{ current_user.id }};</script>
   <script src="{{ url_for('static', filename='js/script.js') }}" defer></script>

@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}">
   <style>
     body { display: block; padding: 0; }
-    .admin-layout { max-width: 1100px; margin: 0 auto; padding: 32px 24px 80px; }
+    .admin-layout { width: 100%; max-width: none; margin: 0; padding: 30px clamp(20px, 4vw, 64px) 64px; }
     .admin-page-header { margin-bottom: 24px; }
     .admin-page-header h1 { color: var(--txt); font-size: 22px; font-weight: 600; }
     .admin-page-header p  { color: var(--txt2); font-size: 14px; margin-top: 4px; }

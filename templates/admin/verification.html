@@ -8,36 +8,37 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}">
   <style>
     body { display: block; padding: 0; }
-    .admin-layout { max-width: 1100px; margin: 0 auto; padding: 32px 24px 80px; }
-    .admin-page-header { margin-bottom: 24px; }
-    .admin-page-header h1 { color: var(--txt); font-size: 22px; font-weight: 600; }
-    .admin-page-header p  { color: var(--txt2); font-size: 14px; margin-top: 4px; }
+    .admin-layout { width: 100%; max-width: none; margin: 0; padding: 30px clamp(20px, 4vw, 64px) 64px; }
+    .admin-page-header { margin-bottom: 28px; }
+    .admin-page-header h1 { color: var(--txt); font-size: clamp(28px, 3vw, 38px); font-weight: 700; letter-spacing: -.03em; }
+    .admin-page-header p { color: var(--txt2); font-size: 14px; margin-top: 7px; }
 
     /* Filter tabs */
-    .filter-tabs { display: flex; gap: 8px; margin-bottom: 20px; }
+    .filter-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 22px; }
     .ftab {
-      padding: 8px 18px; border-radius: 999px; font-size: 13px; font-weight: 500;
+      min-height: 38px; padding: 8px 16px; border-radius: 999px; font-size: 12px; font-weight: 600;
       background: var(--card); border: 1px solid var(--line); color: var(--txt2);
       cursor: pointer; transition: all .18s;
     }
     .ftab:hover { color: var(--txt); border-color: var(--purple); }
-    .ftab.active { background: var(--purple); color: #fff; border-color: var(--purple); }
+    .ftab.active { background: rgba(124,108,245,.18); color: #d0c9ff; border-color: rgba(124,108,245,.58); box-shadow: inset 0 0 0 1px rgba(124,108,245,.12); }
 
     /* Application cards */
-    .app-list { display: flex; flex-direction: column; gap: 16px; }
+    .app-list { display: flex; flex-direction: column; gap: 14px; }
     .app-card {
-      background: var(--card); border: 1px solid var(--line);
-      border-radius: 14px; padding: 22px; display: flex; flex-direction: column; gap: 14px;
+      background: linear-gradient(145deg, #191b26, #14161f 78%); border: 1px solid var(--line);
+      border-radius: 16px; padding: clamp(20px, 2vw, 28px); display: flex; flex-direction: column; gap: 16px;
+      box-shadow: 0 12px 32px rgb(0 0 0 / 10%);
     }
     .app-card-top { display: flex; align-items: center; gap: 14px; }
     .app-avatar {
-      width: 46px; height: 46px; border-radius: 50%; flex-shrink: 0;
+      width: 52px; height: 52px; border-radius: 16px; flex-shrink: 0;
       background: linear-gradient(135deg,#f472b6,#a855f7);
       display: grid; place-items: center; color:#fff; font-size:16px; font-weight:600;
     }
-    .app-avatar img { width:100%; height:100%; border-radius:50%; object-fit:cover; }
+    .app-avatar img { width:100%; height:100%; border-radius:16px; object-fit:cover; }
     .app-info { flex: 1; min-width: 0; }
-    .app-name { color: var(--txt); font-size: 15px; font-weight: 600; }
+    .app-name { color: var(--txt); font-size: 17px; font-weight: 700; }
     .app-email { color: var(--txt3); font-size: 12px; margin-top: 2px; }
     .app-meta { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
     .app-role-badge {
@@ -47,7 +48,7 @@
     .app-role-badge.coach { background: rgba(74,222,128,.16); color: #7ceea4; }
     .app-date { color: var(--txt3); font-size: 12px; }
 
-    .app-bio { color: var(--txt2); font-size: 13px; line-height: 19px; }
+    .app-bio { max-width: 90ch; color: var(--txt2); font-size: 13px; line-height: 1.7; }
     .app-links { display: flex; flex-wrap: wrap; gap: 8px; }
     .app-link {
       font-size: 12px; color: var(--lavender); text-decoration: none;
@@ -64,7 +65,8 @@
     }
     .cred-btn:hover { border-color: var(--purple); color: var(--txt); }
 
-    .app-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .app-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding-top: 14px; border-top: 1px solid var(--line); }
+    .app-actions > .reject-wrap, .app-actions > .revision-wrap { width: 100%; }
     .btn-approve {
       padding: 9px 20px; border-radius: 9px; font-size: 13px; font-weight: 600;
       background: rgba(74,222,128,.16); color: #4ade80; border: 1px solid rgba(74,222,128,.35);
@@ -109,9 +111,10 @@
     .status-pill.rejected { background: rgba(248,113,113,.14); color: var(--danger); }
     .status-pill.revision_required { background: rgba(124,108,245,.18); color: var(--lavender); }
 
-    .empty-state { text-align: center; padding: 60px 20px; color: var(--txt3); }
-    .empty-state .ei { font-size: 36px; margin-bottom: 10px; }
-    .empty-state h3 { color: var(--txt2); font-size: 16px; }
+    .empty-state { display: grid; justify-items: center; gap: 10px; max-width: 760px; min-height: 250px; margin: 22px auto; padding: 44px 24px; border: 1px solid var(--line); border-radius: 18px; color: var(--txt3); text-align: center; background: radial-gradient(ellipse at top, rgba(124,108,245,.09), transparent 65%), linear-gradient(145deg, #191b26, #14161f 78%); }
+    .empty-state .ei { display: grid; width: 54px; height: 54px; place-items: center; margin-bottom: 4px; border-radius: 16px; color: var(--lavender); background: rgba(124,108,245,.14); font-size: 26px; }
+    .empty-state h3 { color: var(--txt); font-size: 18px; }
+    .empty-state p { max-width: 460px; color: var(--txt2); font-size: 13px; line-height: 1.6; }
 
     .toast {
       position: fixed; bottom: 24px; right: 24px; z-index: 100;
@@ -123,6 +126,22 @@
     .toast.show { transform: translateY(0); opacity: 1; }
     .toast.ok  { border-color: rgba(74,222,128,.4);  }
     .toast.err { border-color: rgba(248,113,113,.4); }
+    @media (max-width: 700px) {
+      .admin-layout { padding: 24px 18px 48px; }
+      .app-card { padding: 20px; }
+      .app-actions { align-items: stretch; }
+      .app-actions > button { flex: 1 1 auto; }
+    }
+    @media (max-width: 480px) {
+      .admin-layout { padding: 20px 14px 42px; }
+      .admin-page-header h1 { font-size: 29px; }
+      .filter-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .ftab { padding-inline: 10px; }
+      .app-card { padding: 17px; }
+      .app-avatar { width: 46px; height: 46px; border-radius: 14px; }
+      .app-avatar img { border-radius: 14px; }
+      .app-actions > button { width: 100%; }
+    }
   </style>
 </head>
 <body class="dashboard">
@@ -140,13 +159,13 @@
     </div>
 
     <div class="filter-tabs">
-      <button class="ftab active" data-status="pending">Pending</button>
-      <button class="ftab" data-status="approved">Approved</button>
-      <button class="ftab" data-status="rejected">Rejected</button>
-      <button class="ftab" data-status="revision_required">Needs Revision</button>
+      <button class="ftab active" data-status="pending" aria-pressed="true">Pending</button>
+      <button class="ftab" data-status="approved" aria-pressed="false">Approved</button>
+      <button class="ftab" data-status="rejected" aria-pressed="false">Rejected</button>
+      <button class="ftab" data-status="revision_required" aria-pressed="false">Needs Revision</button>
     </div>
 
-    <div class="app-list" id="appList">
+    <div class="app-list" id="appList" aria-live="polite" aria-busy="true">
       <div class="empty-state"><div class="ei">⏳</div><h3>Loading applications…</h3></div>
     </div>
   </div>
@@ -187,15 +206,48 @@ async function getCsrfToken() {
     }
 
     async function loadApps(status) {
+      list.setAttribute('aria-busy', 'true');
       list.innerHTML = '<div class="empty-state"><div class="ei">⏳</div><h3>Loading…</h3></div>';
-      const res = await fetch('/api/admin/applications?status=' + status, { credentials: 'same-origin' });
-      const data = await res.json();
-      if (!data.ok || !data.applications.length) {
-        list.innerHTML = '<div class="empty-state"><div class="ei">📭</div><h3>No ' + status + ' applications.</h3></div>';
-        return;
+      try {
+        const res = await fetch('/api/admin/applications?status=' + encodeURIComponent(status), { credentials: 'same-origin' });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.message || 'Could not load applications.');
+        if (!Array.isArray(data.applications) || !data.applications.length) {
+          showApplicationsEmptyState(status);
+          return;
+        }
+        list.innerHTML = '';
+        data.applications.forEach(app => renderCard(app));
+      } catch (err) {
+        console.error(err);
+        list.innerHTML = '<div class="empty-state"><div class="ei">!</div><h3>Could not load applications</h3><p>Please try selecting this filter again.</p></div>';
+      } finally {
+        list.setAttribute('aria-busy', 'false');
       }
-      list.innerHTML = '';
-      data.applications.forEach(app => renderCard(app));
+    }
+
+    function showApplicationsEmptyState(status = currentStatus) {
+      const state = document.createElement('div');
+      state.className = 'empty-state';
+      const icon = document.createElement('div');
+      icon.className = 'ei';
+      icon.textContent = status === 'pending' ? '✓' : '⌕';
+      const message = document.createElement('h3');
+      const statusLabels = { pending: 'pending', approved: 'approved', rejected: 'rejected', revision_required: 'revision' };
+      message.textContent = status === 'pending'
+        ? 'No pending applications.'
+        : `No ${statusLabels[status] || 'matching'} applications.`;
+      const detail = document.createElement('p');
+      detail.textContent = status === 'pending'
+        ? 'New teacher and coach applications will appear here when they are ready for review.'
+        : 'Applications that match this status will appear here.';
+      state.append(icon, message, detail);
+      list.replaceChildren(state);
+    }
+
+    function removeApplicationCard(id) {
+      document.getElementById('app-' + id)?.remove();
+      if (!list.querySelector('.app-card')) showApplicationsEmptyState();
     }
 
     function renderCard(app) {
@@ -339,7 +391,7 @@ async function getCsrfToken() {
         });
         const data = await res.json();
         if (res.ok && data.ok) {
-          document.getElementById('app-' + id).remove();
+          removeApplicationCard(id);
           showToast('Revision requested.', 'ok');
         } else {
           showToast(data.message || 'Unable to request revision.', 'err');
@@ -373,7 +425,7 @@ async function getCsrfToken() {
     const data = await res.json();
 
     if (data.ok) {
-      document.getElementById('app-' + id).remove();
+      removeApplicationCard(id);
       showToast('Application approved!', 'ok');
     } else {
       showToast(data.message || 'Error.', 'err');
@@ -409,7 +461,7 @@ async function getCsrfToken() {
     const data = await res.json();
 
     if (data.ok) {
-      document.getElementById('app-' + id).remove();
+      removeApplicationCard(id);
       showToast('Application rejected.', 'ok');
     } else {
       showToast(data.message || 'Error.', 'err');
@@ -426,8 +478,9 @@ async function getCsrfToken() {
     // Filter tabs
     document.querySelectorAll('.ftab').forEach(btn => {
       btn.addEventListener('click', function() {
-        document.querySelectorAll('.ftab').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.ftab').forEach(b => { b.classList.remove('active'); b.setAttribute('aria-pressed', 'false'); });
         this.classList.add('active');
+        this.setAttribute('aria-pressed', 'true');
         currentStatus = this.dataset.status;
         loadApps(currentStatus);
       });
