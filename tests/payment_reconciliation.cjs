@@ -65,8 +65,102 @@ async function exercise({ending=false, failure=false, state="REFUNDED"}={}) {
   }
 }
 
+async function learnerSessionsUsePublicRefundStatus() {
+  const states = [
+    ["REFUND_PENDING", "Your refund is awaiting external recording or confirmation."],
+    ["REFUND_REVIEW", "Your refund requires manual financial review."],
+    ["PARTIALLY_REFUNDED", "A partial external refund was confirmed."],
+    ["REFUNDED", "The full external refund was confirmed."],
+  ];
+  const bookings = states.map(([state, explanation], i) => ({
+    id: i + 1, student_id: 1, provider_id: 2, status: i < 2 ? "cancelled" : "completed",
+    start_time: "2025-01-01T12:00:00Z", duration: 60, payment_status: "VERIFIED",
+    payment_satisfied: true, reconciliation_state: state, reconciliation_explanation: explanation,
+  }));
+  const list = {innerHTML: "", querySelectorAll: () => []};
+  runInNewContext(readFileSync(join(__dirname, "../static/js/sessions.js"), "utf8"), {
+    document: {
+      getElementById: id => id === "sessionList" ? list : null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    window: {L2UserId: 1, setInterval() {}},
+    console,
+    fetch: async url => ({ok: true, json: async () => url === "/api/bookings" ? {ok: true, bookings} : {}}),
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  for (const [, explanation] of states) assert.ok(list.innerHTML.includes(explanation), explanation);
+  assert.ok(!list.innerHTML.includes("Booking-end reconciliation:"));
+}
+
+async function staleAdminReviewShowsConflict(action) {
+  const review = form({id: "9", revision: "2"}, {reason: {value: "Reviewed receipt"}, confirmed: {checked: true}});
+  const feedback = {textContent: ""};
+  const requests = [];
+  let reloads = 0;
+  const message = "The receipt revision changed. Reload and review the current proof.";
+  runInNewContext(source, {
+    document: {
+      getElementById: id => id === "paymentFeedback" ? feedback : null,
+      querySelector: () => ({content: "DEMO-CSRF-TOKEN"}),
+      querySelectorAll: selector => selector === ".payment-review" ? [review] : [],
+    },
+    window: {location: {reload() { reloads++; }}},
+    fetch: async (url, options) => {
+      requests.push({url, options});
+      return {ok: false, status: 409, json: async () => ({ok: false, message})};
+    },
+  });
+  review.listeners.submit({preventDefault() {}, submitter: {value: action}});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, `/api/admin/payments/9/${action}`);
+  assert.equal(JSON.parse(requests[0].options.body).expected_revision, 2);
+  assert.equal(requests[0].options.headers["X-CSRFToken"], "DEMO-CSRF-TOKEN");
+  assert.equal(feedback.textContent, message);
+  assert.equal(reloads, 0);
+}
+
+function exerciseQrDisplay() {
+  for (const complete of [false, true]) {
+    for (const loaded of [false, true]) {
+      const listeners = {};
+      const elements = {
+        paymentQr: {
+          complete, naturalWidth: complete && loaded ? 2 : 0,
+          addEventListener(name, callback) { listeners[name] = callback; },
+        },
+        paymentQrImage: { hidden: true },
+        paymentQrInstructions: { hidden: true },
+        paymentQrUnavailable: { hidden: false },
+      };
+      runInNewContext(source, {
+        document: {
+          getElementById: id => elements[id] ?? null,
+          querySelectorAll: () => [],
+        },
+      });
+      if (!complete) {
+        assert.equal(elements.paymentQrImage.hidden, true);
+        assert.equal(elements.paymentQrInstructions.hidden, true);
+        assert.equal(elements.paymentQrUnavailable.hidden, false);
+        elements.paymentQr.naturalWidth = loaded ? 2 : 0;
+        listeners[loaded ? "load" : "error"]();
+      }
+      assert.equal(elements.paymentQrImage.hidden, !loaded);
+      assert.equal(elements.paymentQrInstructions.hidden, !loaded);
+      assert.equal(elements.paymentQrUnavailable.hidden, loaded);
+    }
+  }
+}
+
 (async()=>{
+  exerciseQrDisplay();
   await exercise();
   await exercise({failure:true});
   await exercise({ending:true});
+  await learnerSessionsUsePublicRefundStatus();
+  await staleAdminReviewShowsConflict("approve");
+  await staleAdminReviewShowsConflict("reject");
 })().catch(error=>{console.error(error);process.exitCode=1;});

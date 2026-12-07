@@ -1,11 +1,105 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="csrf-token" content="{{ csrf_token() }}"><title>Attendance disputes | Learn2Play</title><link rel="stylesheet" href="{{ url_for('static',filename='css/styles.css') }}"><link rel="stylesheet" href="{{ url_for('static',filename='css/payments.css') }}"></head><body class="payments-page">
-{% set active_page = 'attendance' %}{% include '_navbar.html' %}<main class="payment-layout"><h1>Attendance disputes</h1>
-<p>Normal attendance awards XP automatically after both participants confirm and eligibility checks pass. Admin decisions never award XP.</p>
-<nav class="payment-filters"><a href="{{ url_for('main.admin_attendance',state='unresolved') }}">Unresolved</a><a href="{{ url_for('main.admin_attendance',state='resolved') }}">Resolved history</a></nav>
-{% for a in rows %}<article class="payment-card"><h2>Booking #{{ a.id }}: {{ a.topic }}</h2><p>{{ a.student.display_name }} with {{ a.provider.display_name }} / {{ format_dt(a.start_time) }} PHT / {{ a.status }}</p>
-<p>Reported by {{ a.attendance_disputed_by.display_name }} / {{ format_dt(a.attendance_disputed_at) }} PHT</p>
-<p>Current confirmations: student {{ 'confirmed' if a.student_confirmed_at else 'pending' }}, educator {{ 'confirmed' if a.provider_confirmed_at else 'pending' }}.</p>
-{% if a.attendance_resolved_at %}<p>Decision: {{ a.attendance_resolution }} by {{ a.attendance_resolved_by.display_name }} / {{ format_dt(a.attendance_resolved_at) }} PHT</p><p>{{ a.attendance_resolution_reason }}</p>{% endif %}
-<details><summary>Attendance audit history</summary><ol>{% for event in a.attendance_events|sort(attribute='id') %}<li>{{ format_dt(event.created_at) }} PHT / {{ event.actor.display_name }} / {{ event.action }}{% if event.note %}: {{ event.note }}{% endif %}</li>{% endfor %}</ol></details>
-{% if a.attendance_disputed %}<form method="post" class="attendance-resolution" data-id="{{ a.id }}"><label>Decision reason (required)<textarea name="reason" minlength="5" maxlength="1000" required></textarea></label><p>Reopening resets both confirmations. Closing makes this appointment permanently ineligible for XP.</p><button type="submit" value="reopen" {% if a.status not in ['accepted','scheduled'] %}disabled{% endif %}>Reopen for fresh confirmations</button><button type="submit" value="close_without_xp">Close without XP</button></form>{% endif %}</article>{% else %}<p>No {{ state }} disputes.</p>{% endfor %}
-<nav>{% if pagination.has_prev %}<a href="{{ url_for('main.admin_attendance',state=state,page=pagination.prev_num) }}">Previous</a>{% endif %}{% if pagination.has_next %}<a href="{{ url_for('main.admin_attendance',state=state,page=pagination.next_num) }}">Next</a>{% endif %}</nav><p id="attendanceFeedback" role="status" aria-live="polite"></p></main><script src="{{ url_for('static',filename='js/navbar.js') }}"></script><script src="{{ url_for('static',filename='js/attendance-admin.js') }}"></script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>Attendance disputes | Learn2Play</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/payments.css') }}">
+</head>
+<body class="payments-page">
+  {% set active_page = 'attendance' %}
+  {% include '_navbar.html' %}
+
+  <main class="payment-layout attendance-page">
+    <header class="attendance-heading">
+      <div>
+        <span class="payment-eyebrow">ADMINISTRATION · SESSION SUPPORT</span>
+        <h1>Attendance disputes</h1>
+        <p>Review attendance reports and record a resolution for the session.</p>
+      </div>
+      <span class="attendance-count">{{ pagination.total }} {{ state }} {{ 'dispute' if pagination.total == 1 else 'disputes' }}</span>
+    </header>
+
+    <aside class="attendance-policy-note">
+      <span class="attendance-policy-icon" aria-hidden="true">i</span>
+      <p>Normal attendance awards XP after both participants confirm and eligibility checks pass. <strong>Admin decisions never award XP.</strong></p>
+    </aside>
+
+    <nav class="payment-filters attendance-filters" aria-label="Dispute status">
+      <a href="{{ url_for('main.admin_attendance', state='unresolved') }}" {% if state == 'unresolved' %}aria-current="page"{% endif %}>Unresolved</a>
+      <a href="{{ url_for('main.admin_attendance', state='resolved') }}" {% if state == 'resolved' %}aria-current="page"{% endif %}>Resolved history</a>
+    </nav>
+
+    <div class="attendance-cases">
+      {% for a in rows %}
+        <article class="payment-card attendance-case">
+          {% if a.payment %}<p>Payment: {{ a.payment.status }} ? <a href="{{ url_for('payments.admin_payments', payment_id=a.payment.id, status='ALL') }}">Open payment review</a></p>{% elif a.payment_required %}<p>Required payment has no record.</p>{% else %}<p>No payment required.</p>{% endif %}
+          <header class="attendance-case-heading">
+            <div>
+              <span class="payment-kicker">BOOKING #{{ a.id }} · {{ a.status|title }}</span>
+              <h2>{{ a.topic }}</h2>
+            </div>
+            {% if a.attendance_resolved_at %}
+              <span class="attendance-resolution-badge">{{ a.attendance_resolution|replace('_', ' ')|title }}</span>
+            {% else %}
+              <span class="attendance-open-badge">Needs review</span>
+            {% endif %}
+          </header>
+
+          <dl class="attendance-case-facts">
+            <div><dt>Student</dt><dd>{{ a.student.display_name }}</dd></div>
+            <div><dt>Educator</dt><dd>{{ a.provider.display_name }}</dd></div>
+            <div><dt>Session time</dt><dd>{{ format_dt(a.start_time) }} PHT</dd></div>
+            <div><dt>Reported by</dt><dd>{{ a.attendance_disputed_by.display_name }}</dd></div>
+            <div><dt>Report time</dt><dd>{{ format_dt(a.attendance_disputed_at) }} PHT</dd></div>
+            <div><dt>Confirmations</dt><dd>Student {{ 'confirmed' if a.student_confirmed_at else 'pending' }} · Educator {{ 'confirmed' if a.provider_confirmed_at else 'pending' }}</dd></div>
+          </dl>
+
+          {% if a.attendance_resolved_at %}
+            <div class="attendance-decision">
+              <strong>Resolution recorded by {{ a.attendance_resolved_by.display_name }} · {{ format_dt(a.attendance_resolved_at) }} PHT</strong>
+              <p>{{ a.attendance_resolution_reason }}</p>
+            </div>
+          {% endif %}
+
+          <details class="attendance-audit-details">
+            <summary>Attendance audit history</summary>
+            <ol>{% for event in a.attendance_events|sort(attribute='id') %}<li><time>{{ format_dt(event.created_at) }} PHT</time><span>{{ event.actor.display_name }} · {{ event.action }}{% if event.note %}: {{ event.note }}{% endif %}</span></li>{% else %}<li>No attendance audit events recorded.</li>{% endfor %}</ol>
+          </details>
+
+          {% if a.attendance_disputed %}
+            <form method="post" class="attendance-resolution" data-id="{{ a.id }}">
+              <label>Decision reason <span>Required · 5–1,000 characters</span><textarea name="reason" minlength="5" maxlength="1000" required></textarea></label>
+              <p>Reopening resets both confirmations. Closing permanently makes this appointment ineligible for XP.</p>
+              <div class="attendance-resolution-actions">
+                <button type="submit" value="reopen" {% if a.status not in ['accepted','scheduled'] %}disabled{% endif %}>Reopen for fresh confirmations</button>
+                <button type="submit" value="close_without_xp" class="attendance-close-button">Close without XP</button>
+              </div>
+            </form>
+          {% endif %}
+        </article>
+      {% else %}
+        <section class="payment-empty-state attendance-empty" aria-live="polite">
+          <span aria-hidden="true">{% if state == 'unresolved' %}✓{% else %}◷{% endif %}</span>
+          <h2>{% if state == 'unresolved' %}You’re all caught up{% else %}No resolved disputes yet{% endif %}</h2>
+          <p>{% if state == 'unresolved' %}There are no attendance disputes waiting for review. New reports will appear here.{% else %}Once an attendance dispute is resolved, it will appear in this history.{% endif %}</p>
+        </section>
+      {% endfor %}
+    </div>
+
+    {% if pagination.has_prev or pagination.has_next %}
+      <nav class="attendance-pagination" aria-label="Attendance dispute pages">
+        {% if pagination.has_prev %}<a href="{{ url_for('main.admin_attendance', state=state, page=pagination.prev_num) }}">← Previous</a>{% endif %}
+        <span>Page {{ pagination.page }} of {{ pagination.pages }}</span>
+        {% if pagination.has_next %}<a href="{{ url_for('main.admin_attendance', state=state, page=pagination.next_num) }}">Next →</a>{% endif %}
+      </nav>
+    {% endif %}
+    <p id="attendanceFeedback" class="attendance-feedback" role="status" aria-live="polite"></p>
+  </main>
+
+  <script src="{{ url_for('static', filename='js/navbar.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/attendance-admin.js') }}"></script>
+</body>
+</html>

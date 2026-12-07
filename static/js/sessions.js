@@ -45,6 +45,25 @@
         return { today, tomorrow: today + dayMs, weekStart, weekEnd: weekStart + 7 * dayMs };
     }
 
+    function studentAttendanceDue(booking, now) {
+        return confirmedStatuses.includes(booking.status) && booking.payment_satisfied === true
+            && !booking.student_confirmed && !booking.attendance_disputed && !booking.attendance_closed
+            && Date.parse(booking.start_time) + (Number(booking.duration) || 60) * 60000 <= now;
+    }
+
+    function attendanceOutcome(booking) {
+        if (booking.attendance_closed) return "Attendance closed by an administrator without XP.";
+        if (booking.attendance_disputed) return "Attendance is under administrator review.";
+        if (booking.status === "completed") {
+            return booking.xp_awarded ? "Both participants confirmed attendance. Session completed."
+                : "Session completed without an attendance XP award.";
+        }
+        if (booking.attendance_resolution === "reopen" && !booking.student_confirmed && !booking.provider_confirmed) {
+            return "Attendance review reopened. Both participants must confirm again.";
+        }
+        return "";
+    }
+
     const inRange = (start, from, until) => start >= from && start < until;
 
     function isUpcomingOrInProgress(status, start, duration, now) {
@@ -82,7 +101,7 @@
             const isCancelled = state === "cancelled";
             const isActive = activeStatuses.includes(state);
             const matchesFilter = status === "upcoming"
-                ? isUpcomingOrInProgress(state, start, card.dataset.duration, now)
+                ? isUpcomingOrInProgress(state, start, card.dataset.duration, now) || card.dataset.attendanceDue === "true"
                 : status === "today" ? isActive && inRange(start, today, tomorrow)
                 : status === "this-week" ? isActive && inRange(start, weekStart, weekEnd)
                 : status === "past" ? isPast
@@ -170,19 +189,45 @@
     }
 
     const escapeHtml = value => String(value || "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-    let scheduleReady = false;
+    let bookingsGeneration = 0;
+    const actionStatus = document.getElementById("sessionActionStatus");
+    const loadError = document.getElementById("sessionLoadError");
+
+    function showActionStatus(message) {
+        if (actionStatus) actionStatus.textContent = message;
+    }
+
+    async function sessionResponse(response, fallback) {
+        const data = await response.json().catch(() => null);
+        if (!response.ok || data?.ok !== true) {
+            throw new Error(typeof data?.message === "string" && data.message ? data.message : fallback);
+        }
+        return data;
+    }
     let sessionRequestBusy = false;
     const philippineSchedule = new Intl.DateTimeFormat("en-PH", {
         dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Manila"
     });
 
-    function coordinationControls(booking, proposal, now) {
+    function videoJoinControl(booking) {
+        if (!confirmedStatuses.includes(booking.status)) return "";
+        if (booking.jaas_join?.available === true) {
+            return `<button class="session-action join-session" data-id="${booking.id}">Join session</button>`;
+        }
+        const message = booking.jaas_join?.message || "Video meeting availability could not be confirmed.";
+        return `<span class="attendance-confirmation-note">${escapeHtml(message)}</span>`;
+    }
+
+    function coordinationControls(booking, proposal, rejected, scheduleReady, now) {
         if (!["accepted", "scheduled"].includes(booking.status) || booking.attendance_disputed) return "";
         const id = Number(booking.id);
         const future = Date.parse(booking.start_time) > now;
         const discordButton = window.L2DiscordSessions && booking.payment_satisfied !== false
             ? `<button type="button" class="session-action booking-action" data-id="${id}" data-action="discord">Discord voice room</button>` : "";
-        if (!scheduleReady) return discordButton;
+        if (!scheduleReady) {
+            return discordButton + (future ? `<p>Rescheduling is temporarily unavailable. Your current schedule has not changed.
+                <button type="button" class="session-action retry-rescheduling">Retry</button></p>` : "");
+        }
         if (proposal) {
             const own = proposal.requested_by === window.L2UserId;
             const option = (action, title) => `<button type="button" class="session-action booking-action"
@@ -192,7 +237,8 @@
                 ${own ? option("withdraw", "Withdraw proposal") : (future ? option("accept-time", "Accept new time") : "") + option("reject-time", "Keep current time")}</div>`;
         }
         if (!future) return discordButton;
-        return `${discordButton}<details class="reschedule-controls"><summary>Propose a new time</summary>
+        const rejection = rejected ? "<p>Your proposed time was declined. The current schedule stays in place.</p>" : "";
+        return `${discordButton}${rejection}<details class="reschedule-controls"><summary>Propose a new time</summary>
             <form class="reschedule-form" data-id="${id}">
                 <p>Use Philippine time. The other participant must accept the change.</p>
                 <label>Date <input name="date" type="date" required></label>
@@ -202,14 +248,20 @@
     }
 
     async function loadBookings() {
+        const generation = ++bookingsGeneration;
         try {
-            const data = await fetch("/api/bookings", {credentials:"same-origin"}).then(r => r.json());
-            if (!data.ok) throw new Error(data.message || "Could not load bookings.");
-            const bookings = data.bookings || [];
+            const response = await fetch("/api/bookings", {credentials:"same-origin"});
+            const data = await sessionResponse(response, "Could not load bookings.");
+            if (!Array.isArray(data.bookings)) throw new Error("Invalid booking list.");
+            const bookings = data.bookings;
             const schedule = await fetch("/api/bookings/reschedule-proposals", {credentials:"same-origin"})
-                .then(r => r.ok ? r.json() : null).catch(() => null);
-            scheduleReady = schedule?.ok === true;
-            const proposals = schedule?.proposals || {};
+                .then(r => sessionResponse(r, "Rescheduling is temporarily unavailable.")).catch(() => null);
+            if (generation !== bookingsGeneration) return;
+            if (loadError) loadError.hidden = true;
+            const scheduleReady = !!schedule?.proposals && typeof schedule.proposals === "object"
+                && !Array.isArray(schedule.proposals);
+            const proposals = scheduleReady ? schedule.proposals : {};
+            const rejected = scheduleReady ? schedule.rejected || {} : {};
             const now = Date.now();
             if (sessionList) {
                 const mine = bookings.filter(b => b.student_id === window.L2UserId);
@@ -218,7 +270,7 @@
                     const statusClass = b.status === "accepted" ? "status-accepted" : b.status === "scheduled" ? "status-scheduled" : b.status === "pending" ? "status-pending" : b.status === "completed" ? "status-completed" : "status-cancelled";
                     const ended = Date.parse(b.start_time) + Number(b.duration || 60) * 60000 <= now;
                     const bookingEnded = ["cancelled", "rejected"].includes(b.status);
-                    const joinBtn = b.payment_satisfied !== false && ["accepted", "scheduled"].includes(b.status) ? `<button class="session-action join-session" data-id="${b.id}">Join session</button>` : "";
+                    const joinBtn = videoJoinControl(b);
                     const cancelBtn = ["pending", "accepted", "scheduled"].includes(b.status) ? `<button class="session-action cancel-booking" data-id="${b.id}">Cancel booking</button>` : "";
                     const confirmBtn = b.payment_satisfied !== false && ended && ["accepted", "scheduled"].includes(b.status) && !b.student_confirmed && !b.attendance_disputed && !b.attendance_closed
                         ? `<button class="session-action booking-action" data-id="${b.id}" data-action="confirm-attendance">Confirm attendance</button>` : "";
@@ -228,23 +280,32 @@
                         : b.status === "completed"
                         ? (b.xp_awarded ? "Attendance confirmed by both. 50 XP awarded." : "Completed before two-sided confirmation; no XP was awarded.")
                         : (b.student_confirmed ? "You confirmed attendance; waiting for your educator." : b.provider_confirmed ? "Your educator confirmed; please confirm attendance." : ended ? "Confirm attendance after your session." : "Both you and your educator confirm after the session.");
-                    const paymentNote = bookingEnded
+                    const refundStatus = ["REFUND_PENDING", "REFUND_REVIEW", "PARTIALLY_REFUNDED", "REFUNDED"].includes(b.reconciliation_state);
+                    const paymentNote = refundStatus && b.reconciliation_explanation ? b.reconciliation_explanation : bookingEnded
                         ? (b.reconciliation_state ? `Booking-end reconciliation: ${b.reconciliation_state}. No refund is implied by cancellation; see your payment history for the recorded outcome.` : "Booking ended. No further session access is available.")
-                        : b.payment_satisfied === false ? "Payment pending verification; attendance confirmation and XP are blocked." : b.payment_status === "VERIFIED" ? "Payment verified." : "No payment requirement for this booking.";
+                        : b.status === "pending" ? "Waiting for your educator’s response. Do not send payment yet."
+                        : b.payment_status === "REJECTED" ? "Payment proof was rejected. Open payment details to see why and resubmit."
+                        : b.payment_status === "SUBMITTED" ? "Payment proof is awaiting verification. Joining and attendance confirmation require verified payment."
+                        : b.payment_satisfied === false ? "Payment is required. Open payment details to view instructions and submit proof."
+                        : b.payment_status === "VERIFIED" ? "Payment verified." : "No payment required.";
+                    const paymentLabel = b.status === "pending" || bookingEnded ? "Payment details"
+                        : b.payment_status === "REJECTED" ? "Review and resubmit proof"
+                        : b.payment_status === "PENDING" ? "View instructions and submit proof" : "Payment details";
+                    const attendanceDue = studentAttendanceDue(b, now);
                     const price = b.price === null || b.price === undefined ? "" : `<strong class="session-price">₱${Number(b.price).toLocaleString("en-PH", {minimumFractionDigits: 2, maximumFractionDigits: 2})}<small> session rate</small></strong>`;
-                    return `<article class="scheduled-session student-session-card" data-booking-status="${escapeHtml(b.status)}" data-start-time="${escapeHtml(b.start_time)}" data-duration="${escapeHtml(b.duration)}">
+                    return `<article class="scheduled-session student-session-card" data-booking-status="${escapeHtml(b.status)}" data-start-time="${escapeHtml(b.start_time)}" data-duration="${escapeHtml(b.duration)}" data-attendance-due="${attendanceDue}">
                         <div class="student-session-top"><span class="session-status ${statusClass}">${escapeHtml(b.status)}</span><span class="session-datetime">${escapeHtml(b.formatted)}</span>${price}</div>
                         <div class="student-educator-row"><div class="student-educator-avatar" aria-hidden="true">${escapeHtml(String(b.mentor || "E").trim().slice(0, 1).toUpperCase())}</div><div class="student-educator-copy"><strong>${escapeHtml(b.mentor)}</strong><span>${escapeHtml(b.topic || "Learning session")}</span></div></div>
                         <div class="student-session-focus"><span>SESSION TOPIC</span><p>${escapeHtml(b.notes || b.topic || "No session notes were added.")}</p></div>
-                        <p class="attendance-confirmation-note">${escapeHtml(confirmNote)}</p><p class="attendance-confirmation-note">${escapeHtml(paymentNote)}</p><div class="student-session-actions">${b.payment_url ? `<a class="session-action" href="${escapeHtml(b.payment_url)}">Payment: ${escapeHtml(b.payment_status)}</a>` : ""}${joinBtn}${confirmBtn}${disputeBtn}${cancelBtn}</div>
-                        ${coordinationControls(b, proposals[b.id], now)}
+                        <p class="attendance-confirmation-note">${escapeHtml(attendanceOutcome(b) || confirmNote)}</p><p class="attendance-confirmation-note">${escapeHtml(paymentNote)}</p><div class="student-session-actions">${b.payment_url ? `<a class="session-action" href="${escapeHtml(b.payment_url)}">${paymentLabel}</a>` : ""}${joinBtn}${confirmBtn}${disputeBtn}${cancelBtn}</div>
+                        ${coordinationControls(b, proposals[b.id], rejected[b.id], scheduleReady, now)}
                     </article>`;
                 }).join("");
                 filterSessions(document.querySelector(".session-tab.active")?.dataset.status || "upcoming", now);
                 const { today, tomorrow, weekStart, weekEnd } = sessionDateRanges(now);
                 const activeStarts = meaningful.filter(b => activeStatuses.includes(b.status)).map(b => Date.parse(b.start_time));
                 const upcoming = meaningful.filter(b =>
-                    isUpcomingOrInProgress(b.status, Date.parse(b.start_time), b.duration, now)).length;
+                    isUpcomingOrInProgress(b.status, Date.parse(b.start_time), b.duration, now) || studentAttendanceDue(b, now)).length;
                 const todayCount = activeStarts.filter(start => inRange(start, today, tomorrow)).length;
                 const weekCount = activeStarts.filter(start => inRange(start, weekStart, weekEnd)).length;
                 document.getElementById("upcomingCount")?.replaceChildren(String(upcoming));
@@ -273,22 +334,48 @@
                     : ended && !b.provider_confirmed
                     ? `<button class="session-action booking-action" data-id="${b.id}" data-action="complete">Confirm session</button>`
                     : ended ? `<span class="attendance-confirmation-note">You confirmed - ${b.student_confirmed ? "both confirmed; 50 XP awarded" : "waiting for learner"}</span>`
-                    : `<button class="session-action join-session" data-id="${b.id}">Join Session</button>`;
+                    : videoJoinControl(b);
+                const payment = b.payment_required === true
+                    ? (b.payment_satisfied === true ? "Required payment verified." : "Required payment is awaiting student submission or verification.")
+                    : (b.payment_required === false ? "No payment required." : "");
+                const outcome = b.attendance_resolution === "reopen" ? attendanceOutcome(b) : "";
                 const dispute = ended && !b.attendance_disputed && !b.attendance_closed ? `<button class="session-action booking-action" data-id="${b.id}" data-action="dispute-attendance">Report disagreement</button>` : "";
-                return `<article class="mentor-upcoming-item"><div><strong>${escapeHtml(b.student)} · ${escapeHtml(b.topic)}</strong><span>${escapeHtml(b.formatted)}</span></div>${confirm}${dispute}${coordinationControls(b, proposals[b.id], now)}</article>`;
+                const cancel = Date.parse(b.start_time) > now
+                    ? `<button type="button" class="session-action cancel-booking" data-id="${Number(b.id)}">Cancel booking</button>` : "";
+                return `<article class="mentor-upcoming-item"><div><strong>${escapeHtml(b.student)} · ${escapeHtml(b.topic)}</strong><span>${escapeHtml(b.formatted)}</span></div>${payment ? `<p>${payment}</p>` : ""}${outcome ? `<p>${outcome}</p>` : ""}${confirm}${dispute}${cancel}${coordinationControls(b, proposals[b.id], rejected[b.id], scheduleReady, now)}</article>`;
             }).join("") : '<p class="sessions-empty">No confirmed sessions scheduled.</p>';
+            const outcomeList = document.getElementById("mentorOutcomeList");
+            if (outcomeList) {
+                const outcomes = bookings.filter(b => b.provider_id === window.L2UserId
+                    && ["completed", "cancelled", "rejected"].includes(b.status)).slice(-10).reverse();
+                outcomeList.innerHTML = outcomes.length ? outcomes.map(b => `<article class="mentor-upcoming-item">
+                    <div><strong>${escapeHtml(b.student)} · ${escapeHtml(b.topic)}</strong><span>${escapeHtml(b.formatted)}</span></div>
+                    <p>Booking status: ${escapeHtml(b.status)}.</p>
+                    ${attendanceOutcome(b) ? `<p>${attendanceOutcome(b)}</p>` : ""}
+                    ${b.ending_reason ? `<p>${escapeHtml(b.ending_reason)}</p>` : ""}</article>`).join("")
+                    : '<p class="sessions-empty">No completed, cancelled, or declined bookings yet.</p>';
+            }
             document.getElementById("mentorPendingCount")?.replaceChildren(String(requests.length));
             document.getElementById("mentorUpcomingCount")?.replaceChildren(String(upcoming.length));
             document.getElementById("mentorRequestCount")?.replaceChildren(`${requests.length} new`);
-        } catch (error) { console.error("Could not load bookings", error); }
+        } catch (error) {
+            if (generation === bookingsGeneration && loadError) loadError.hidden = false;
+        }
     }
+    document.getElementById("retrySessions")?.addEventListener("click", loadBookings);
     document.addEventListener("click", async event => {
-        const action = event.target.closest(".booking-action, .cancel-booking, .join-session");
+        const action = event.target.closest(".booking-action, .cancel-booking, .join-session, .retry-rescheduling");
         if (!action || sessionRequestBusy) return;
+        const cancelBooking = action.classList.contains("cancel-booking");
+        if (cancelBooking && !window.confirm("Cancel this booking? The session will end. Cancelling does not issue a refund.")) return;
         sessionRequestBusy = true;
         action.disabled = true;
         action.setAttribute("aria-busy", "true");
         try {
+            if (action.classList.contains("retry-rescheduling")) {
+                await loadBookings();
+                return;
+            }
             if (action.classList.contains("join-session")) {
                 const data = await fetch(`/api/sessions/${action.dataset.id}/join`).then(r => r.json());
                 if (!data.ok) throw new Error(data.message);
@@ -296,7 +383,7 @@
             }
             const meta = document.querySelector('meta[name="csrf-token"]');
             const token = meta && meta.content ? meta.content : await fetch("/api/csrf-token").then(r => r.json()).then(d => d.csrf_token);
-            const kind = action.classList.contains("cancel-booking") ? "cancel" : action.dataset.action;
+            const kind = cancelBooking ? "cancel" : action.dataset.action;
             let body;
             const headers = {"X-CSRFToken":token};
             if (kind === "discord") {
@@ -310,7 +397,9 @@
             const decisions = {"accept-time":"accept", "reject-time":"reject", withdraw:"withdraw"};
             if (Object.hasOwn(decisions, kind)) {
                 await sendReschedule(action.dataset.id, {action:decisions[kind], proposal_id:Number(action.dataset.proposal)}, token);
-                window.alert(kind === "accept-time" ? "New appointment time confirmed." : "Current appointment time kept.");
+                showActionStatus(kind === "accept-time" ? "New appointment time confirmed."
+                    : kind === "reject-time" ? "Proposal declined. The current appointment time was kept."
+                    : "Proposal withdrawn. The current appointment time was kept.");
                 await loadBookings();
                 return;
             }
@@ -321,10 +410,29 @@
                 headers["Content-Type"] = "application/json";
                 body = JSON.stringify({note:reason.trim()});
             }
-            const result = await fetch(`/api/bookings/${action.dataset.id}/${kind}`, {method:"POST", headers, body}).then(r => r.json());
-            if (!result.ok) throw new Error(result.message || "Could not update booking.");
-            loadBookings();
-        } catch (error) { window.alert(error.message || "The requested action could not be completed."); }
+            const response = await fetch(`/api/bookings/${action.dataset.id}/${kind}`, {method:"POST", headers, body});
+            const result = await sessionResponse(response, cancelBooking ? "Could not cancel the booking." : "Could not update booking.");
+            if (cancelBooking) {
+                if (result.status !== "cancelled") throw new Error("Cancellation could not be confirmed. Refresh the booking before trying again.");
+                showActionStatus("Booking cancelled. No refund was issued by this action.");
+            }
+            if (kind === "complete" || kind === "confirm-attendance") {
+                showActionStatus(result.status === "completed" ? "Session completed. Both participants have confirmed attendance."
+                    : "Attendance confirmed. Waiting for the other participant.");
+            } else if (kind === "dispute-attendance") {
+                showActionStatus("Attendance disagreement recorded for administrator review.");
+            } else if (kind === "accept" || kind === "reject") {
+                showActionStatus(kind === "accept" ? "Booking accepted." : "Booking declined.");
+            }
+            await loadBookings();
+        } catch (error) {
+            if (cancelBooking || ["accept-time", "reject-time", "withdraw"].includes(action.dataset.action)) {
+                showActionStatus(error instanceof TypeError ? "The request could not be confirmed. Refresh My Sessions before trying again." : error.message);
+                await loadBookings();
+            } else {
+                window.alert(error.message || "The requested action could not be completed.");
+            }
+        }
         finally {
             sessionRequestBusy = false;
             action.disabled = false;
@@ -336,8 +444,7 @@
             method:"POST", headers:{"X-CSRFToken":token, "Content-Type":"application/json"},
             body:JSON.stringify(payload)
         });
-        const result = await response.json();
-        if (!response.ok || !result.ok) throw new Error(result.message || "Could not update the appointment time.");
+        await sessionResponse(response, "Could not update the appointment time. Check My Sessions before retrying.");
     }
     document.addEventListener("submit", async event => {
         const form = event.target.closest(".reschedule-form");
@@ -351,10 +458,10 @@
             const fields = new FormData(form);
             const token = document.querySelector('meta[name="csrf-token"]')?.content;
             await sendReschedule(form.dataset.id, {action:"propose", date:fields.get("date"), time:fields.get("time")}, token);
-            window.alert("Proposal sent. The appointment stays at its current time until the other participant accepts.");
+            showActionStatus("Proposal sent. The appointment stays at its current time until the other participant accepts.");
             await loadBookings();
         } catch (error) {
-            window.alert(error.message);
+            showActionStatus(error instanceof TypeError ? "The proposal could not be confirmed. Refresh My Sessions before trying again." : error.message);
         } finally {
             submit.disabled = false;
             sessionRequestBusy = false;

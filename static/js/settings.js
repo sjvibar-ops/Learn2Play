@@ -37,7 +37,9 @@ function showSettingsToast(message, isError = false) {
     } catch (error) {
         saved = null;
     }
-    const participation = saved?.participation;
+    const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
+    if (!isRecord(saved) || saved.locked !== true || !isRecord(saved.participation)) saved = null;
+    let participation = saved?.participation;
 
     function render() {
         paths.forEach(path => {
@@ -49,7 +51,7 @@ function showSettingsToast(message, isError = false) {
             const roles = Array.isArray(choice?.roles) ? choice.roles : [];
             if (!text || !activeBadge || !button || !applyButton) return;
             const roleLabels = roles.map(role => role === "learn" ? "Learn" : role === "teach" ? "Teach" : "").filter(Boolean);
-            if (!saved?.locked || !choice) {
+            if (!isRecord(choice) || typeof choice.enabled !== "boolean") {
                 text.textContent = "Your saved path choices aren’t available in this browser.";
                 activeBadge.classList.add("hidden");
                 button.classList.add("hidden");
@@ -72,25 +74,24 @@ function showSettingsToast(message, isError = false) {
     document.querySelectorAll("[data-activate-path]").forEach(button => {
         button.addEventListener("click", () => {
             const path = button.dataset.activatePath;
-            if (!paths.includes(path) || !participation?.[path] || participation[path].enabled) return;
-            // Older browser-only registrations stored no role for a skipped path;
-            // keep that path's existing Learn-only default when activating it.
-            if (!Array.isArray(participation[path].roles) || participation[path].roles.length === 0) {
-                participation[path].roles = ["learn"];
-            }
-            participation[path].enabled = true;
-            saved.updatedAt = new Date().toISOString();
+            const choice = participation?.[path];
+            if (!paths.includes(path) || !isRecord(choice) || choice.enabled !== false) return;
+            const roles = Array.isArray(choice.roles) ? choice.roles.filter(role => role === "learn" || role === "teach") : [];
+            const next = {...participation, [path]: {...choice, roles: roles.length ? roles : ["learn"], enabled: true}};
             try {
-                localStorage.setItem(key, JSON.stringify(saved));
-                const cached = JSON.parse(localStorage.getItem("l2_user") || "null");
-                if (cached) {
-                    cached.participation = participation;
-                    cached.participation_locked = true;
-                    localStorage.setItem("l2_user", JSON.stringify(cached));
-                }
-            } catch (error) {
-                showSettingsToast("Couldn’t save this path in your browser. Check your browser storage settings.", true);
+                localStorage.setItem(key, JSON.stringify({...saved, participation: next, updatedAt: new Date().toISOString()}));
+            } catch {
+                showSettingsToast("Could not save this path in your browser. Check your browser storage settings.", true);
                 return;
+            }
+            participation = next;
+            try {
+                const cached = JSON.parse(localStorage.getItem("l2_user") || "null");
+                if (isRecord(cached) && typeof cached.email === "string" && cached.email.trim().toLowerCase() === email) {
+                    localStorage.setItem("l2_user", JSON.stringify({...cached, participation, participation_locked: true}));
+                }
+            } catch {
+                // This optional display cache does not determine whether the preference was saved.
             }
             render();
             document.dispatchEvent(new CustomEvent("l2:participationchange"));
@@ -378,62 +379,6 @@ if (passwordForm) {
         }
     });
 }
-
-// ---------- 7. Preferences Storage Sync ----------
-(function setupPreferences() {
-    const storageKey = "l2_account_preferences";
-    const defaults = {
-        emailNotifications: true,
-        bookingReminders: true,
-        marketingOffers: false,
-        soundEffects: true,
-        twoFactor: false
-    };
-
-    let saved = {};
-    try {
-        saved = JSON.parse(localStorage.getItem(storageKey) || "{}");
-    } catch (e) {
-        saved = {};
-    }
-
-    document.querySelectorAll(".settings-toggle-input").forEach(input => {
-        const preference = input.dataset.preference;
-        if (!preference) return;
-
-        input.checked = typeof saved[preference] === "boolean"
-            ? saved[preference]
-            : (defaults[preference] ?? false);
-
-        input.addEventListener("change", () => {
-            saved[preference] = input.checked;
-            try {
-                localStorage.setItem(storageKey, JSON.stringify(saved));
-                showSettingsToast(`Preference updated.`);
-            } catch (err) {
-                console.error("Local storage error:", err);
-            }
-        });
-    });
-})();
-
-// ---------- 8. Export & Danger Zone Handlers ----------
-document.getElementById("exportDataBtn")?.addEventListener("click", () => {
-    showSettingsToast("Preparing your archive... download will begin shortly.");
-});
-
-document.getElementById("deactivateBtn")?.addEventListener("click", () => {
-    if (confirm("Are you sure you want to deactivate your Learn2Play account? You can reactivate by signing back in.")) {
-        showSettingsToast("Deactivation request submitted.");
-    }
-});
-
-document.getElementById("deleteAccountBtn")?.addEventListener("click", () => {
-    const input = prompt("Type 'DELETE' to confirm permanent deletion of your account and all associated data:");
-    if (input === "DELETE") {
-        showSettingsToast("Account deletion in progress...", true);
-    }
-});
 
 // ---------- 9. Roles & Access: Mentor / Coach applications (Batch 2.2A-1 status + 2.2A-2 submission) ----------
 (function initRoleApplications() {
@@ -917,3 +862,6 @@ document.getElementById("deleteAccountBtn")?.addEventListener("click", () => {
         loadApplications();
     }
 })();
+
+
+(()=>{const p=document.getElementById("discordAccountPanel");if(!p)return;const s=document.getElementById("discordAccountStatus"),g=document.getElementById("discordGuildStatus"),c=document.getElementById("discordConnectForm"),u=document.getElementById("discordDisconnectForm"),b=document.getElementById("discordGuildCheck"),csrf=u?.querySelector('[name="csrf_token"]')?.value||c?.querySelector('[name="csrf_token"]')?.value,q=new URL(location.href),r=q.searchParams.get("discord_link"),m={linked:"Discord account linked.",cancelled:"Discord linking was cancelled. No account was changed.",unavailable:"Discord could not complete the connection. Check the configuration and try again.",failed:"Discord linking could not be completed. Try again.",conflict:"That Discord account is already linked elsewhere, or disconnect the current link first."};let resultMessage=m[r]||"";if(resultMessage)s.textContent=resultMessage;if(r){q.searchParams.delete("discord_link");history.replaceState({},"",q.pathname+q.search+q.hash);}function show(v){s.textContent=resultMessage||(v?"Discord account is linked.":"No Discord account is linked.");c.hidden=v;u.hidden=!v;b.hidden=!v;}async function refresh(){c.hidden=true;u.hidden=true;b.hidden=true;try{const x=await fetch(p.dataset.statusUrl,{credentials:"same-origin",headers:{Accept:"application/json"}}),d=await x.json();if(!x.ok||d?.ok!==true||typeof d.linked!=="boolean")throw 0;show(d.linked);}catch{s.textContent="Discord link status is unavailable. Reload the page to retry.";}}c?.addEventListener("submit",()=>{const x=c.querySelector("button");if(x){x.disabled=true;x.textContent="Connecting?";}});u?.addEventListener("submit",async e=>{e.preventDefault();const x=u.querySelector("button");if(x)x.disabled=true;try{const a=await fetch(u.action,{method:"POST",credentials:"same-origin",headers:{"X-CSRFToken":csrf,Accept:"application/json"}}),d=await a.json();if(!a.ok||d?.ok!==true||d.linked!==false)throw 0;resultMessage="";show(false);g.textContent="";}catch{s.textContent="Discord could not be disconnected. Refresh the page and try again.";}finally{if(x)x.disabled=false;}});b?.addEventListener("click",async()=>{b.disabled=true;g.textContent="Checking server membership?";try{const a=await fetch(p.dataset.guildStatusUrl,{credentials:"same-origin",headers:{Accept:"application/json"}}),d=await a.json();if(!a.ok||d?.ok!==true)throw 0;g.textContent=({VERIFIED_MEMBER:"Discord server membership verified.",NOT_IN_GUILD:"This Discord account is not currently in the Learn2Play server.",BOT_CONFIG_ERROR:"Server membership checks are not configured yet.",CHECK_UNAVAILABLE:"Server membership could not be checked. Try again later.",NOT_LINKED:"Link a Discord account before checking membership."})[d.status]||"Server membership status is unavailable.";}catch{g.textContent="Server membership could not be checked. Try again later.";}finally{b.disabled=false;}});refresh();})();

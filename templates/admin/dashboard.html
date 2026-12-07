@@ -8,61 +8,60 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}">
   <style>
     body.admin-dashboard-page { display: block; padding: 0; }
-    .admin-dashboard-page .admin-layout { max-width: 1280px; margin: 0 auto; padding: 32px 28px 72px; }
-    .admin-dashboard-page .admin-page-header { margin-bottom: 24px; }
-    .admin-dashboard-page .admin-page-header h1 { color: var(--txt); font-size: clamp(24px, 2.2vw, 30px); font-weight: 650; letter-spacing: -.02em; }
-    .admin-dashboard-page .admin-page-header p  { color: var(--txt2); font-size: 14px; margin-top: 6px; }
+    .admin-dashboard-page .admin-layout { width: 100%; max-width: none; margin: 0; padding: 30px clamp(20px, 4vw, 64px) 64px; }
+    .admin-dashboard-page .admin-page-header { margin-bottom: 28px; }
+    .admin-dashboard-page .admin-page-header h1 { color: var(--txt); font-size: clamp(28px, 3vw, 38px); font-weight: 700; letter-spacing: -.03em; }
+    .admin-dashboard-page .admin-page-header p { color: var(--txt2); font-size: 14px; margin-top: 7px; }
 
-    /* Stats grid */
-    .admin-dashboard-page .stats-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 28px; }
-    .stat-card {
-      background: var(--card); border: 1px solid var(--line); border-radius: 14px;
-      min-width: 0; min-height: 126px; padding: 20px 22px; display: flex; flex-direction: column; gap: 9px;
-    }
-    .stat-card .stat-label { color: var(--txt3); font-size: 11px; font-weight: 600; letter-spacing: 0.075em; text-transform: uppercase; }
-    .stat-card .stat-value { color: var(--txt); font-size: clamp(28px, 3vw, 36px); font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
-    .stat-card .stat-sub   { color: var(--txt2); font-size: 12px; line-height: 1.4; }
-    .stat-card.urgent { border-color: rgba(248, 113, 113, 0.5); }
+    .admin-dashboard-page .stats-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: stretch; gap: 18px; margin-bottom: 42px; }
+    .metric-group { min-width: 0; padding: 20px 22px 18px; border: 1px solid var(--line); border-radius: 16px; background: linear-gradient(145deg, rgba(27,29,41,.76), rgba(20,22,31,.58)); }
+    .metric-group--attention { border-color: rgba(248,113,113,.2); background: linear-gradient(145deg, rgba(48,29,38,.42), rgba(20,22,31,.64)); }
+    .metric-group-heading { margin: 0 0 18px; color: var(--txt2); font-size: 12px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; }
+    .metric-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    .metric-group--attention .metric-row { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .stat-card { min-width: 0; padding: 2px 17px 3px; display: flex; flex-direction: column; gap: 7px; border-left: 1px solid var(--line); }
+    .stat-card:first-child { padding-left: 0; border-left: 0; }
+    .stat-card .stat-label { color: var(--txt3); font-size: 10px; font-weight: 650; letter-spacing: .055em; text-transform: uppercase; }
+    .stat-card .stat-value { color: var(--txt); font-size: clamp(25px, 2.4vw, 34px); font-weight: 750; line-height: 1.1; font-variant-numeric: tabular-nums; }
+    .stat-card .stat-sub { color: var(--txt2); font-size: 11px; line-height: 1.4; }
     .stat-card.urgent .stat-value { color: var(--danger); }
-    .stat-card.highlight { border-color: rgba(124, 108, 245, 0.4); }
     .stat-card.highlight .stat-value { color: var(--lavender); }
 
-    .admin-dashboard-page .admin-activity { margin-bottom: 30px; padding: 20px 22px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; }
-    .admin-dashboard-page .admin-section-heading { margin: 0 0 14px; color: var(--txt); font-size: 16px; font-weight: 600; }
-    .admin-dashboard-page .activity-list { gap: 9px; }
+    .admin-dashboard-page .admin-activity { margin-bottom: 36px; padding: 22px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: transparent; }
+    .admin-dashboard-page .admin-section-heading { margin: 0 0 15px; color: var(--txt); font-size: 17px; font-weight: 650; }
+    .admin-dashboard-page .activity-list { gap: 0; }
+    .admin-dashboard-page .activity-row { padding: 13px 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; }
+    .admin-dashboard-page .activity-row:last-child { border-bottom: 0; }
+    .admin-dashboard-page .activity-list > .stat-sub { color: var(--txt2); font-size: 13px; }
 
-    /* Quick-action cards */
-    .admin-dashboard-page .quick-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
-    .qa-card {
-      background: var(--card); border: 1px solid var(--line); border-radius: 14px;
-      min-width: 0; min-height: 176px; padding: 20px; display: flex; flex-direction: column; text-decoration: none; transition: border-color .18s, transform .18s;
-    }
-    .qa-card:hover, .qa-card:focus-visible { border-color: rgba(124,108,245,.5); transform: translateY(-2px); outline: none; }
-    .qa-icon { font-size: 25px; line-height: 1; margin-bottom: 12px; }
-    .qa-title { color: var(--txt); font-size: 14px; font-weight: 600; line-height: 1.35; }
-    .qa-desc  { color: var(--txt2); font-size: 12px; margin-top: 6px; line-height: 1.5; }
-    .qa-badge {
-      display: inline-block; align-self: flex-start; margin-top: auto;
-      background: rgba(248,113,113,.18); color: var(--danger);
-      border-radius: 999px; font-size: 12px; font-weight: 600; padding: 2px 10px;
-    }
+    .admin-dashboard-page .admin-quick-actions { margin-top: 0; }
+    .admin-dashboard-page .quick-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+    .qa-card { min-width: 0; min-height: 0; padding: 14px 16px; display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; column-gap: 12px; border: 0; border-radius: 10px; background: transparent; text-decoration: none; transition: background .18s ease; }
+    .qa-card:hover, .qa-card:focus-visible { background: rgba(124,108,245,.09); outline: none; }
+    .qa-icon { grid-row: span 2; display: grid; width: 34px; height: 34px; place-items: center; border-radius: 10px; background: rgba(124,108,245,.13); font-size: 17px; }
+    .qa-title { color: var(--txt); font-size: 13px; font-weight: 650; line-height: 1.35; }
+    .qa-desc { grid-column: 2; margin-top: 3px; color: var(--txt2); font-size: 11px; line-height: 1.45; }
+    .qa-badge { grid-column: 3; grid-row: 1 / span 2; padding: 4px 9px; border-radius: 999px; color: var(--danger); background: rgba(248,113,113,.12); font-size: 10px; font-weight: 700; white-space: nowrap; }
     .qa-badge.hidden { display: none; }
 
-    @media (max-width: 980px) {
+    @media (max-width: 1050px) {
+      .admin-dashboard-page .stats-grid { grid-template-columns: 1fr; gap: 28px; }
       .admin-dashboard-page .quick-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
-    @media (max-width: 760px) {
-      .admin-dashboard-page .admin-layout { padding: 26px 20px 56px; }
-      .admin-dashboard-page .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-      .admin-dashboard-page .admin-activity { padding: 18px; }
-    }
-    @media (max-width: 520px) {
-      .admin-dashboard-page .admin-layout { padding: 22px 16px 44px; }
-      .admin-dashboard-page .stats-grid,
-      .admin-dashboard-page .quick-actions { grid-template-columns: 1fr; }
-      .stat-card { min-height: 108px; padding: 18px; }
-      .qa-card { min-height: 0; }
+    @media (max-width: 700px) {
+      .admin-dashboard-page .admin-layout { padding: 24px 20px 48px; }
+      .admin-dashboard-page .metric-group { padding: 16px 14px; }
+      .admin-dashboard-page .metric-row,
+      .admin-dashboard-page .metric-group--attention .metric-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; }
+      .admin-dashboard-page .stat-card { padding: 12px 10px; border-left: 0; border-top: 1px solid var(--line); }
+      .admin-dashboard-page .stat-card:first-child { padding-left: 10px; border-top: 0; }
       .admin-dashboard-page .activity-row { align-items: flex-start; flex-direction: column; gap: 5px; }
+    }
+    @media (max-width: 480px) {
+      .admin-dashboard-page .admin-layout { padding: 20px 15px 42px; }
+      .admin-dashboard-page .quick-actions { grid-template-columns: 1fr; }
+      .admin-dashboard-page .qa-card { padding: 12px 8px; }
+      .admin-dashboard-page .stat-card .stat-value { font-size: 25px; }
     }
   </style>
 </head>
@@ -82,16 +81,29 @@
 
     <!-- Stats -->
     <div class="stats-grid" id="statsGrid">
-      <div class="stat-card"><div class="stat-label">Total Users</div><div class="stat-value" id="sTotal">—</div><div class="stat-sub">all accounts</div></div>
-      <div class="stat-card highlight"><div class="stat-label">Teachers</div><div class="stat-value" id="sMentors">—</div><div class="stat-sub">approved mentors</div></div>
-      <div class="stat-card"><div class="stat-label">Students</div><div class="stat-value" id="sStudents">—</div><div class="stat-sub">student accounts</div></div>
-      <div class="stat-card highlight"><div class="stat-label">Coaches</div><div class="stat-value" id="sCoaches">—</div><div class="stat-sub">approved coaches</div></div>
-      <div class="stat-card"><div class="stat-label">Total Sessions</div><div class="stat-value" id="sSessions">—</div><div class="stat-sub">all appointments</div></div>
-      <div class="stat-card urgent" id="pendingCard"><div class="stat-label">Pending Review</div><div class="stat-value" id="sPending">—</div><div class="stat-sub">applications</div></div>
-      <div class="stat-card urgent" id="reportsCard"><div class="stat-label">Open Reports</div><div class="stat-value" id="sReports">—</div><div class="stat-sub">need attention</div></div>
-      <div class="stat-card"><div class="stat-label">Pending Bookings</div><div class="stat-value" id="sBookingPending">—</div><div class="stat-sub">awaiting mentor response</div></div>
-      <div class="stat-card"><div class="stat-label">Upcoming Sessions</div><div class="stat-value" id="sUpcoming">—</div><div class="stat-sub">confirmed sessions</div></div>
+      <section class="metric-group" aria-labelledby="communityMetricsHeading">
+        <h2 class="metric-group-heading" id="communityMetricsHeading">Community overview</h2>
+        <div class="metric-row">
+          <div class="stat-card"><div class="stat-label">Total Users</div><div class="stat-value" id="sTotal">—</div><div class="stat-sub">all accounts</div></div>
+          <div class="stat-card highlight"><div class="stat-label">Teachers</div><div class="stat-value" id="sMentors">—</div><div class="stat-sub">approved mentors</div></div>
+          <div class="stat-card"><div class="stat-label">Students</div><div class="stat-value" id="sStudents">—</div><div class="stat-sub">student accounts</div></div>
+          <div class="stat-card highlight"><div class="stat-label">Coaches</div><div class="stat-value" id="sCoaches">—</div><div class="stat-sub">approved coaches</div></div>
+          <div class="stat-card"><div class="stat-label">Total Sessions</div><div class="stat-value" id="sSessions">—</div><div class="stat-sub">all appointments</div></div>
+        </div>
+      </section>
+      <section class="metric-group metric-group--attention" aria-labelledby="attentionMetricsHeading">
+        <h2 class="metric-group-heading" id="attentionMetricsHeading">Needs attention</h2>
+        <div class="metric-row">
+          <div class="stat-card urgent" id="pendingCard"><div class="stat-label">Pending Review</div><div class="stat-value" id="sPending">—</div><div class="stat-sub">applications</div></div>
+          <div class="stat-card urgent" id="reportsCard"><div class="stat-label">Open Reports</div><div class="stat-value" id="sReports">—</div><div class="stat-sub">need attention</div></div>
+          <div class="stat-card"><div class="stat-label">Pending Bookings</div><div class="stat-value" id="sBookingPending">—</div><div class="stat-sub">awaiting mentor response</div></div>
+          <div class="stat-card"><div class="stat-label">Upcoming Sessions</div><div class="stat-value" id="sUpcoming">—</div><div class="stat-sub">confirmed sessions</div></div>
+        </div>
+      </section>
     </div>
+
+    <p id="dashboardStatus" role="status" aria-live="polite">Loading dashboard information...</p>
+    <button id="retryDashboard" type="button" hidden>Retry loading dashboard</button>
 
     <section class="admin-activity">
       <h2 class="admin-section-heading">Recent platform activity</h2>
@@ -124,42 +136,95 @@
           <div class="qa-title">Admin Settings</div>
           <div class="qa-desc">Configure platform-wide settings for Learn2Play.</div>
         </a>
+        <a class="qa-card" href="{{ url_for('payments.admin_payments') }}">
+          <div class="qa-icon">P</div>
+          <div class="qa-title">Verify payments</div>
+          <div class="qa-desc">Review submitted receipts and their current booking status.</div>
+        </a>
+        <a class="qa-card" href="{{ url_for('payments.financial_records') }}">
+          <div class="qa-icon">$</div>
+          <div class="qa-title">Payouts and refunds</div>
+          <div class="qa-desc">Review payable balances and record external financial outcomes.</div>
+        </a>
+        <a class="qa-card" href="{{ url_for('main.admin_attendance') }}">
+          <div class="qa-icon">A</div>
+          <div class="qa-title">Attendance disputes</div>
+          <div class="qa-desc">Review and resolve participant attendance disputes.</div>
+        </a>
       </div>
     </section>
   </div>
 
   <script src="{{ url_for('static', filename='js/script.js') }}" defer></script>
   <script>
-    // Load stats
-    fetch('/api/admin/stats', { credentials: 'same-origin' })
-      .then(r => r.json())
-      .then(data => {
-        if (!data.ok) return;
-        document.getElementById('sTotal').textContent    = data.total_users;
-        document.getElementById('sMentors').textContent  = data.total_mentors;
-        document.getElementById('sStudents').textContent = data.total_students;
-        document.getElementById('sCoaches').textContent  = data.total_coaches;
-        document.getElementById('sSessions').textContent = data.total_sessions;
-        document.getElementById('sBookingPending').textContent = data.pending_bookings;
-        document.getElementById('sUpcoming').textContent = data.upcoming_sessions;
-        document.getElementById('sPending').textContent  = data.pending_verifications;
-        document.getElementById('sReports').textContent  = data.open_reports;
-        document.getElementById('pendingBadge').textContent = data.pending_verifications + ' pending';
-        document.getElementById('reportsBadge').textContent = data.open_reports + ' open';
-        if (data.pending_verifications === 0) document.getElementById('pendingCard').classList.remove('urgent');
-        if (data.open_reports === 0) document.getElementById('reportsCard').classList.remove('urgent');
-        const list = document.getElementById('activityList');
-        list.replaceChildren();
-        if (!data.recent_activity || !data.recent_activity.length) {
-          const empty = document.createElement('p'); empty.className = 'stat-sub'; empty.textContent = 'No booking activity yet.'; list.appendChild(empty);
-        } else data.recent_activity.forEach(item => {
-          const row = document.createElement('div'); row.className = 'activity-row';
-          const summary = document.createElement('strong'); summary.textContent = `${item.student} requested ${item.topic} with ${item.mentor}`;
-          const meta = document.createElement('span'); meta.textContent = `${item.status} · ${item.created_at}`;
-          row.append(summary, meta); list.appendChild(row);
-        });
-      });
+    const dashboardStatus = document.getElementById('dashboardStatus');
+    const retryDashboard = document.getElementById('retryDashboard');
+    const activityList = document.getElementById('activityList');
+    const dashboardFields = {
+      sTotal: 'total_users', sMentors: 'total_mentors', sStudents: 'total_students',
+      sCoaches: 'total_coaches', sSessions: 'total_sessions', sBookingPending: 'pending_bookings',
+      sUpcoming: 'upcoming_sessions', sPending: 'pending_verifications', sReports: 'open_reports'
+    };
+    let dashboardLoaded = false;
+    let dashboardLoading = false;
 
+    async function loadDashboard() {
+      if (dashboardLoading) return;
+      dashboardLoading = true;
+      retryDashboard.hidden = true;
+      retryDashboard.disabled = true;
+      activityList.setAttribute('aria-busy', 'true');
+      dashboardStatus.textContent = dashboardLoaded ? 'Refreshing dashboard information...' : 'Loading dashboard information...';
+      try {
+        const response = await fetch('/api/admin/stats', {credentials: 'same-origin'});
+        const data = await response.json();
+        const countsValid = Object.values(dashboardFields).every(key => Number.isSafeInteger(data?.[key]) && data[key] >= 0);
+        const activityValid = Array.isArray(data?.recent_activity) && data.recent_activity.every(item =>
+          item && ['student', 'topic', 'mentor', 'status', 'created_at'].every(key => typeof item[key] === 'string'));
+        if (!response.ok || data?.ok !== true || !countsValid || !activityValid) {
+          throw new Error('invalid_dashboard_response');
+        }
+
+        Object.entries(dashboardFields).forEach(([elementId, key]) => {
+          document.getElementById(elementId).textContent = data[key];
+        });
+        document.getElementById('pendingBadge').textContent = `${data.pending_verifications} pending`;
+        document.getElementById('reportsBadge').textContent = `${data.open_reports} open`;
+        document.getElementById('pendingCard').classList.toggle('urgent', data.pending_verifications > 0);
+        document.getElementById('reportsCard').classList.toggle('urgent', data.open_reports > 0);
+        activityList.replaceChildren();
+        if (!data.recent_activity.length) {
+          const empty = document.createElement('p');
+          empty.className = 'stat-sub';
+          empty.textContent = 'No booking activity yet.';
+          activityList.appendChild(empty);
+        } else data.recent_activity.forEach(item => {
+          const row = document.createElement('div');
+          row.className = 'activity-row';
+          const summary = document.createElement('strong');
+          summary.textContent = `${item.student} requested ${item.topic} with ${item.mentor}`;
+          const meta = document.createElement('span');
+          meta.textContent = `${item.status} - ${item.created_at}`;
+          row.append(summary, meta);
+          activityList.appendChild(row);
+        });
+        dashboardLoaded = true;
+        dashboardStatus.textContent = 'Dashboard information is up to date.';
+      } catch (_) {
+        dashboardStatus.textContent = dashboardLoaded
+          ? 'Could not refresh dashboard information. Showing the last successful results.'
+          : 'Dashboard information could not be loaded. Please retry.';
+        if (!dashboardLoaded) activityList.textContent = 'Recent activity could not be loaded.';
+        retryDashboard.hidden = false;
+      } finally {
+        dashboardLoading = false;
+        retryDashboard.disabled = false;
+        activityList.setAttribute('aria-busy', 'false');
+      }
+    }
+
+    retryDashboard.addEventListener('click', loadDashboard);
+    loadDashboard();
   </script>
 </body>
 </html>

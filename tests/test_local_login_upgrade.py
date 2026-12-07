@@ -48,11 +48,12 @@ def test_upgrading_old_sqlite_restores_login_and_preserves_account(tmp_path):
         assert indexes["ix_payments_transfer_claim"] == (0, 0)
         assert db.session.execute(text("PRAGMA foreign_key_check")).all() == []
 
-        # Upgrade to the current schema before loading the current User model.
+        # Upgrade through the supported social-account baseline to the current head.
         upgrade(revision="6d91c4a8e2f0")
+        upgrade()
         assert db.session.execute(
             text("SELECT version_num FROM alembic_version")
-        ).scalar_one() == "6d91c4a8e2f0"
+        ).scalar_one() == "91e7afb630cd"
 
         user = db.session.get(User, 42)
         assert user.check_password(PASSWORD)

@@ -31,6 +31,10 @@ def prepare(f, status='SUBMITTED'):
 
 
 def ending(f, action='cancel', admin=False, reason='Demo booking ending reason'):
+    if action == 'reject' and f.booking.status == 'accepted':
+        # Recreate a pending booking from before the acceptance requirement.
+        f.booking.status = 'pending'
+        db.session.commit()
     f.login(f.admin if admin else f.provider if action == 'reject' else f.student)
     prefix = '/api/admin/bookings' if admin else '/api/bookings'
     return f.client.post(f'{prefix}/{f.booking.id}/{action}', json={'reason': reason})
@@ -93,12 +97,16 @@ def test_normal_participant_requests_without_reason_remain_compatible(f):
 
 
 def test_provider_can_cancel_but_unrelated_user_cannot_end_booking(f):
+    assert f.upload().status_code == 200
     f.login(f.other)
     assert f.client.post(f'/api/bookings/{f.booking.id}/cancel').status_code == 403
     assert f.client.post(f'/api/bookings/{f.booking.id}/reject').status_code == 403
     f.login(f.provider)
     assert f.client.post(f'/api/bookings/{f.booking.id}/cancel').status_code == 200
     assert f.booking.ending_reason == 'Cancelled by the assigned provider.'
+    assert f.payment.status == "SUBMITTED"
+    assert f.payment.reconciliation_state == "NEEDS_REVIEW"
+    assert f.payment.events[-1].event_type == "BOOKING_ENDED"
 
 
 @pytest.mark.parametrize('state,missing', [
@@ -253,7 +261,7 @@ def test_cancellation_failure_rolls_back_ending_reconciliation_and_audit(f):
     with patch.object(db.session,'commit',side_effect=SQLAlchemyError('isolated failure')):
         response = f.client.post(f'/api/bookings/{f.booking.id}/cancel')
     assert response.status_code == 503
-    assert f.booking.status == 'pending' and f.booking.ended_at is None
+    assert f.booking.status == 'accepted' and f.booking.ended_at is None
     assert f.payment.reconciliation_state == 'NOT_REQUIRED'
     assert PaymentEvent.query.count() == before
 
@@ -272,12 +280,14 @@ def test_reconciliation_failure_rolls_back_state_and_event(f):
 
 
 def test_admin_ending_requires_reason_and_pending_status_for_rejection(f):
+    f.booking.status = 'pending'
+    db.session.commit()
     f.login(f.admin)
     assert f.client.post(f'/api/admin/bookings/{f.booking.id}/cancel',json={}).status_code == 400
     assert f.booking.status == 'pending'
     f.booking.status = 'accepted'
     db.session.commit()
-    assert ending(f,'reject',True).status_code == 409
+    assert f.client.post(f'/api/admin/bookings/{f.booking.id}/reject', json={'reason': 'Booking already accepted'}).status_code == 409
     assert ending(f,'cancel',True).status_code == 200
 
 
@@ -309,7 +319,7 @@ def test_csrf_and_admin_endpoint_validation(f):
 def test_reconciliation_migration_is_conservative_single_head_and_not_executed():
     root = Path(__file__).resolve().parents[1]
     graph = ScriptDirectory(str(root/'migrations'))
-    assert graph.get_heads() == ['83ca40c9f279']
+    assert graph.get_heads() == ['91e7afb630cd']
     assert graph.get_revision('f4c2a8d91e70').down_revision == 'e9b7c2d41a60'
     source = (root/'migrations/versions/f4c2a8d91e70_payment_reconciliation.py').read_text(encoding='utf-8')
     tree = ast.parse(source)
@@ -378,6 +388,6 @@ def test_payment_appearing_between_lock_reads_forces_retry_instead_of_missing_re
     # Simulate the initial Payment read predating a just-committed booking/payment.
     with patch('reconciliation.locked_payment',return_value=None):
         assert ending(f).status_code == 409
-    assert f.booking.status == 'pending' and f.booking.ended_at is None
+    assert f.booking.status == 'accepted' and f.booking.ended_at is None
     assert f.payment.status == 'SUBMITTED' and f.payment.reconciliation_state == 'NOT_REQUIRED'
     assert PaymentEvent.query.count() == original_count

@@ -590,26 +590,51 @@ updateSidebarSchedule(null, null);
   }
 
   // Fetch from the real backend API
+  let lastTutorRefreshAt = 0;
+  let tutorRefreshRequest = null;
+  let tutorDirectorySnapshot = null;
   async function loadTutorsFromBackend() {
-    try {
-      const res = await fetch("/api/tutors", {
-        credentials: "same-origin",
-        headers: { Accept: "application/json" }
-      });
-      if (!res.ok) throw new Error("Could not load educators.");
+    if (tutorRefreshRequest) return tutorRefreshRequest;
+    lastTutorRefreshAt = Date.now();
+    tutorRefreshRequest = (async () => {
+      try {
+        const res = await fetch("/api/tutors", {
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: { Accept: "application/json" }
+        });
+        if (!res.ok) throw new Error("Could not load educators.");
 
-      const data = await res.json();
-      if (!data.ok || !Array.isArray(data.tutors)) throw new Error("The educator list could not be read.");
-      TUTORS = data.tutors;
-      loadError = false;
-      render();
-    } catch (e) {
-      console.warn("Could not fetch tutors:", e.message);
-      TUTORS = [];
-      loadError = true;
-      render();
+        const data = await res.json();
+        if (!data.ok || !Array.isArray(data.tutors)) throw new Error("The educator list could not be read.");
+        const nextSnapshot = JSON.stringify(data.tutors);
+        const directoryChanged = nextSnapshot !== tutorDirectorySnapshot || loadError;
+        TUTORS = data.tutors;
+        tutorDirectorySnapshot = nextSnapshot;
+        loadError = false;
+        if (directoryChanged) render();
+      } catch (e) {
+        console.warn("Could not fetch tutors:", e.message);
+        TUTORS = [];
+        loadError = true;
+        render();
+      }
+    })();
+    try {
+      await tutorRefreshRequest;
+    } finally {
+      tutorRefreshRequest = null;
     }
   }
 
-  if (dashboardView === "browse") loadTutorsFromBackend();
+  if (dashboardView === "browse") {
+    loadTutorsFromBackend();
+    const refreshDirectoryWhenActive = () => {
+      if (document.hidden || Date.now() - lastTutorRefreshAt < 10000) return;
+      loadTutorsFromBackend();
+    };
+    window.addEventListener("focus", refreshDirectoryWhenActive);
+    document.addEventListener("visibilitychange", refreshDirectoryWhenActive);
+    window.setInterval(refreshDirectoryWhenActive, 30000);
+  }
 })();

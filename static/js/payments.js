@@ -1,5 +1,20 @@
 (() => {
   const feedback = document.getElementById("paymentFeedback");
+  const qr = document.getElementById("paymentQr");
+  if (qr) {
+    const image = document.getElementById("paymentQrImage");
+    const unavailable = document.getElementById("paymentQrUnavailable");
+    const instructions = document.getElementById("paymentQrInstructions");
+    const updateQrDisplay = () => {
+      const loaded = qr.naturalWidth > 0;
+      image.hidden = !loaded;
+      instructions.hidden = !loaded;
+      unavailable.hidden = loaded;
+    };
+    qr.addEventListener("load", updateQrDisplay);
+    qr.addEventListener("error", updateQrDisplay);
+    if (qr.complete) updateQrDisplay();
+  }
   async function send(form, url, body, json = false) {
     const buttons = [...form.querySelectorAll("button")];
     const disabledBefore = buttons.map(b => b.disabled);
@@ -30,8 +45,8 @@
     if (action === "approve" && !form.elements.confirmed.checked) {
       feedback.textContent = "Check the receiving account records before approving."; return;
     }
-    const review = {reason: form.elements.reason.value, confirmed: form.elements.confirmed.checked};
-    if (action === "approve") review.expected_revision = Number(form.dataset.revision);
+    const review = {reason: form.elements.reason.value, confirmed: form.elements.confirmed.checked,
+      expected_revision: Number(form.dataset.revision)};
     send(form, `/api/admin/payments/${form.dataset.id}/${action}`, JSON.stringify(review), true);
   }));
   document.querySelectorAll(".payment-reconciliation-form").forEach(form => form.addEventListener("submit", event => {

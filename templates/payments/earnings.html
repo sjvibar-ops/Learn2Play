@@ -1,0 +1,19 @@
+{% extends 'payments/base.html' %}
+{% block content %}
+<h1>Provider earnings</h1>
+<section class="payment-card">
+  <dl>
+    <dt>Total earned</dt><dd>{{ money(totals.earned) }}</dd>
+    <dt>Pending</dt><dd>{{ money(totals.pending) }}</dd>
+    <dt>Payable</dt><dd>{{ money(totals.payable) }}</dd>
+    <dt>Paid</dt><dd>{{ money(totals.paid) }}</dd>
+  </dl>
+  <p>Payable earnings come from verified payments for completed sessions. Earnings under financial review are pending.</p>
+</section>
+<section class="payment-card">
+  <h2>Payout history</h2>
+  {% for payout in payouts %}
+  <p>{{ money(payout.after.amount) }} recorded as paid on {{ payout.after.paid_at }}, reference {{ payout.after.reference }}.</p>
+  {% else %}<p>No external payouts have been recorded.</p>{% endfor %}
+</section>
+{% endblock %}

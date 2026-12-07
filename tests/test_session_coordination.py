@@ -108,8 +108,6 @@ def test_mutual_reschedule_keeps_original_payment_and_audit(setup, requester, de
         assert (booking.meeting_room, payment.appointment_id, payment.reference, payment.status) == (
             "fixture-room", 1, "fixture", "VERIFIED")
         assert (proposal.requested_by, proposal.decided_by, proposal.previous_start) == (requester, decider, original)
-
-
 def test_rescheduling_validates_ownership_time_availability_and_conflicts(setup):
     app, day, original = setup
     s, p = client(app, 1), client(app, 2)
@@ -171,11 +169,26 @@ def channel_object(marker):
 def test_discord_provision_checks_eligibility_and_reuses_room(setup, monkeypatch):
     app, _, _ = setup
     calls = []
-    monkeypatch.setattr(oauth, "check_guild_membership", lambda *_: {"is_member": True})
+    marker = None
+    is_member = True
+    channel_changed = False
+    booking_changed = False
+    monkeypatch.setattr(oauth, "check_guild_membership", lambda *_: {"is_member": is_member})
 
     def rest(method, url, token, body=None):
+        nonlocal marker
         calls.append(method)
-        return {"status": 201, "payload": channel_object(body["name"])}
+        if method == "POST":
+            marker = body["name"]
+            return {"status": 201, "payload": channel_object(marker)}
+        assert method == "GET"
+        if booking_changed:
+            db.session.get(Appointment, 1).status = "cancelled"
+            db.session.commit()
+        payload = channel_object(marker)
+        if channel_changed:
+            payload["permission_overwrites"] = []
+        return {"status": 200, "payload": payload}
 
     monkeypatch.setattr(oauth, "_bot_api_request", rest)
     assert client(app, 3).post(DISCORD_PATH).status_code == 404
@@ -194,7 +207,21 @@ def test_discord_provision_checks_eligibility_and_reuses_room(setup, monkeypatch
     second = client(app, 2).post(DISCORD_PATH)
     assert first.status_code == second.status_code == 200
     assert first.json["url"] == second.json["url"]
-    assert calls == ["POST"]
+    assert calls == ["POST", "GET", "GET"]
+
+    is_member = False
+    denied = client(app, 1).post(DISCORD_PATH)
+    assert denied.status_code == 409 and "url" not in denied.json
+    assert calls == ["POST", "GET", "GET"]
+    is_member = True
+    channel_changed = True
+    denied = client(app, 2).post(DISCORD_PATH)
+    assert denied.status_code == 409 and "url" not in denied.json
+    channel_changed = False
+    booking_changed = True
+    denied = client(app, 2).post(DISCORD_PATH)
+    assert denied.status_code == 409 and "url" not in denied.json
+    assert calls == ["POST", "GET", "GET", "GET", "GET"]
 
 
 def test_ambiguous_create_can_be_recovered_and_cleanup_is_idempotent(setup, monkeypatch):

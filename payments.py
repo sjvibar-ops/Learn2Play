@@ -1,38 +1,44 @@
 """Manual payment workflow. Storage credentials never leave the backend."""
 import os
+import re
 import uuid
 import warnings
+import tempfile
 from io import BytesIO
 from pathlib import Path
 from decimal import Decimal
 
-from flask import Blueprint, current_app, request, render_template, jsonify, send_file, url_for
+from flask import Blueprint, current_app, request, render_template, jsonify, redirect, send_file, session, url_for
 from flask_login import current_user, login_required
 from supabase import create_client
 from PIL import Image, UnidentifiedImageError
 
-from sqlalchemy import func
+from sqlalchemy import case, func, or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 if __package__:
+    from . import provider_finance as finance
     from .admin_audit import AuditAction, AuditReason, AuditTarget, record_admin_event
     from .financial_ledger import approval_complete, approval_ready, initial_allocation_terms, post_initial_allocation
     from .reconciliation import TRANSITIONS, STATES, ReconciliationError, decide
     from .extensions import db
-    from .models import Appointment, Payment, PaymentEvent, utcnow
+    from .models import AdminAuditEvent, Appointment, LedgerTransaction, Payment, PaymentEvent, utcnow
     from .routes import admin_required, error, format_dt_pht
 else:
+    import provider_finance as finance
     from admin_audit import AuditAction, AuditReason, AuditTarget, record_admin_event
     from financial_ledger import approval_complete, approval_ready, initial_allocation_terms, post_initial_allocation
     from reconciliation import TRANSITIONS, STATES, ReconciliationError, decide
     from extensions import db
-    from models import Appointment, Payment, PaymentEvent, utcnow
+    from models import AdminAuditEvent, Appointment, LedgerTransaction, Payment, PaymentEvent, utcnow
     from routes import admin_required, error, format_dt_pht
 
 payments = Blueprint("payments", __name__)
 MAX_RECEIPT_BYTES = 5 * 1024 * 1024
 METHODS = ("GCash", "Maya", "Bank transfer")
 ACTIVE = ("pending", "accepted", "scheduled")
+PAYMENT_SUBMISSION_STATUSES = ("accepted", "scheduled")
+PAYMENT_SUBMITTABLE_STATES = ("PENDING", "REJECTED")
 
 
 MAX_RECEIPT_DIMENSION = 8192
@@ -74,15 +80,86 @@ def new_payment(appointment):
 
 
 def receipts_bucket():
+    if current_app.config.get("PAYMENT_RECEIPTS_LOCAL_ENABLED"):
+        if not current_app.config.get("PAYMENT_RECEIPTS_LOCAL_ALLOWED"):
+            raise RuntimeError("Local receipt storage is not allowed in this environment.")
+        return LocalPrivateReceiptStorage(current_app.config.get("PAYMENT_RECEIPTS_LOCAL_DIR", ""))
+    return private_payment_bucket(current_app.config["PAYMENT_RECEIPTS_BUCKET"])
+
+
+class LocalPrivateReceiptStorage:
+    """Explicitly opt-in, private receipt storage confined to the temp tree."""
+
+    def __init__(self, directory):
+        if not directory:
+            raise RuntimeError("Local receipt storage directory is not configured.")
+        configured_root = Path(directory)
+        if configured_root.is_symlink():
+            raise RuntimeError("Local receipt storage directory is invalid.")
+        self.root = configured_root.resolve()
+        temp_root = Path(tempfile.gettempdir()).resolve()
+        try:
+            self.root.relative_to(temp_root)
+        except ValueError as exc:
+            raise RuntimeError("Local receipt storage must be inside the temporary directory.") from exc
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def _path(self, key):
+        if not isinstance(key, str) or not key or "\\" in key or key.startswith("/"):
+            raise ValueError("Invalid local receipt key.")
+        path = (self.root / key).resolve()
+        try:
+            path.relative_to(self.root)
+        except ValueError as exc:
+            raise ValueError("Invalid local receipt key.") from exc
+        return path
+
+    def upload(self, key, content, _options=None):
+        path = self._path(key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Exclusive creation prevents overwrite if a generated key collides.
+        with path.open("xb") as receipt:
+            receipt.write(content)
+
+    def download(self, key):
+        path = self._path(key)
+        if not path.is_file():
+            raise FileNotFoundError
+        return path.read_bytes()
+
+    def remove(self, keys):
+        for key in keys:
+            path = self._path(key)
+            if path.exists():
+                path.unlink()
+
+
+def private_payment_bucket(name):
     # Fail closed if an operator accidentally configures a public bucket.
     client = create_client(os.environ.get("SUPABASE_URL", ""),
                            os.environ.get("SUPABASE_SERVICE_ROLE_KEY", ""))
-    name = current_app.config["PAYMENT_RECEIPTS_BUCKET"]
     metadata = client.storage.get_bucket(name)
     public = metadata.get("public") if isinstance(metadata, dict) else getattr(metadata, "public", None)
     if public is not False:
-        raise RuntimeError("Receipt storage must be private")
+        raise RuntimeError("Payment storage must be private")
     return client.storage.from_(name)
+
+
+def private_qr_asset():
+    config = current_app.config
+    bucket = config["PAYMENT_QR_BUCKET"]
+    key = config["PAYMENT_QR_OBJECT"]
+    if (config["PAYMENT_DEMO"]
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", bucket)
+            or bucket.casefold() == config["PAYMENT_RECEIPTS_BUCKET"].casefold()
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:jpe?g|png)", key, re.IGNORECASE)):
+        return None
+    return bucket, key
+
+
+def can_submit_payment(payment, appointment):
+    return (payment.status in PAYMENT_SUBMITTABLE_STATES
+            and appointment.status in PAYMENT_SUBMISSION_STATUSES)
 
 
 def discard(path):
@@ -192,11 +269,10 @@ def details(payment):
                 reviewed_at=payment.reviewed_at.isoformat() if payment.reviewed_at else None,
                 rejection_reason=payment.rejection_reason,
                 submission_revision=payment.submission_revision,
-                reconciliation_state=payment.reconciliation_state,
                 reconciliation_version=payment.reconciliation_version,
-                reconciliation_explanation=payment.reconciliation_explanation,
                 booking_ended_at=payment.appointment.ended_at.isoformat() if payment.appointment.ended_at else None,
-                booking_ending_reason=payment.appointment.ending_reason)
+                booking_ending_reason=payment.appointment.ending_reason,
+                **finance.public_reconciliation(payment))
     if current_user.is_admin:
         result["reviewed_by"] = payment.reviewer.display_name if payment.reviewer else None
     return result
@@ -223,7 +299,32 @@ def student_payment(booking_id):
     if payment is None:
         return error("Payment not found.", 404)
     return render_template("payments/detail.html", payment=payment, methods=METHODS,
-                           format_dt=format_dt_pht, active=ACTIVE)
+                           format_dt=format_dt_pht, can_submit=can_submit_payment(payment, payment.appointment),
+                           qr_configured=private_qr_asset() is not None)
+
+
+@payments.get("/payments/bookings/<int:booking_id>/qr")
+@login_required
+def student_payment_qr(booking_id):
+    payment = owned_payment(booking_id)
+    asset = private_qr_asset()
+    if payment is None or not can_submit_payment(payment, payment.appointment) or asset is None:
+        return error("Payment QR not found.", 404)
+    bucket, key = asset
+    # Release the database connection before accessing object storage.
+    db.session.rollback()
+    try:
+        content = private_payment_bucket(bucket).download(key)
+    except Exception:
+        return error("Payment QR is temporarily unavailable.", 503)
+    is_png = key.lower().endswith(".png")
+    if not isinstance(content, bytes) or len(content) > MAX_RECEIPT_BYTES or not valid_image(content, png=is_png):
+        return error("Payment QR is temporarily unavailable.", 503)
+    # The download ran outside the initial transaction. Read current eligibility.
+    payment = owned_payment(booking_id)
+    if payment is None or not can_submit_payment(payment, payment.appointment):
+        return error("Payment QR not found.", 404)
+    return send_file(BytesIO(content), mimetype="image/png" if is_png else "image/jpeg", conditional=False)
 
 
 @payments.route("/api/payments/bookings/<int:booking_id>")
@@ -243,7 +344,9 @@ def submit(booking_id):
     if not payment:
         return error("Payment not found.", 404)
     appointment = Appointment.query.filter_by(id=booking_id).one()
-    if payment.status not in ("PENDING", "REJECTED") or appointment.status not in ACTIVE:
+    if appointment.status == "pending":
+        return error("Wait for the provider to accept this booking before submitting payment.", 409)
+    if not can_submit_payment(payment, appointment):
         return error("This payment cannot be submitted in its current state.", 409)
     transaction = request.form.get("transaction_reference", "").strip()
     method = request.form.get("method", "")
@@ -269,16 +372,16 @@ def submit(booking_id):
     db.session.rollback()
     try:
         receipts_bucket().upload(path, content, {"content-type": "image/png" if png else "image/jpeg", "upsert": "false"})
-    except Exception:
+    except Exception as exc:
         db.session.rollback()
+        current_app.logger.warning("Receipt storage upload failed (%s).", type(exc).__name__)
         return error("Receipt storage is unavailable. Please retry.", 503)
     commit_started = False
     try:
         payment = Payment.query.filter_by(id=payment_id, appointment_id=booking_id,
                                           student_id=student_id).populate_existing().with_for_update().first()
         appointment = Appointment.query.filter_by(id=booking_id).populate_existing().with_for_update().first()
-        if (payment is None or appointment is None or appointment.status not in ACTIVE
-                or payment.status not in ("PENDING", "REJECTED")
+        if (payment is None or appointment is None or not can_submit_payment(payment, appointment)
                 or (payment.status, payment.receipt_path, payment.updated_at, payment.submission_revision) != snapshot):
             db.session.rollback()
             discard(path)
@@ -403,11 +506,10 @@ def review(payment_id, action):
     if action == "reject" and not 5 <= len(reason) <= 500:
         return error("Enter a meaningful rejection reason of 5–500 characters.")
     revision = data.get("expected_revision")
-    if action == "approve":
-        if type(revision) is not int or not 0 <= revision <= 2**31 - 1:
-            return error("Provide the receipt revision you reviewed.")
-        if revision != payment.submission_revision:
-            return error("The receipt revision changed. Reload and review the current proof.", 409)
+    if type(revision) is not int or not 0 <= revision <= 2**31 - 1:
+        return error("Provide the receipt revision you reviewed.")
+    if revision != payment.submission_revision:
+        return error("The receipt revision changed. Reload and review the current proof.", 409)
     try:
         if action == "approve" and not approval_ready():
             return error("Financial payment approvals are currently unavailable.", 503)
@@ -475,18 +577,51 @@ def review(payment_id, action):
 @admin_required
 def reconciliation_queue():
     state = request.args.get("state", "NEEDS_REVIEW")
-    if state not in (*STATES, "ALL"):
+    states = (*STATES, "PARTIALLY_REFUNDED", "REFUND_REVIEW")
+    if state not in (*states, "ALL"):
         return error("Choose a valid reconciliation state.")
     query = Payment.query.join(Appointment).filter(Appointment.status.in_(("cancelled", "rejected")))
     if state != "ALL":
-        query = query.filter(Payment.reconciliation_state == state)
+        grouped = {}
+        rows = (finance.financial_events().add_entity(Payment).join(Payment, Payment.id == AdminAuditEvent.target_id)
+                .join(Appointment, Appointment.id == Payment.appointment_id)
+                .filter(Payment.status == "VERIFIED", Appointment.status.in_(("cancelled", "rejected")),
+                        AdminAuditEvent.action.in_(finance.REFUND_HISTORY_ACTIONS))
+                .order_by(AdminAuditEvent.id))
+        for event, payment in rows:
+            grouped.setdefault(payment, []).append(event)
+        overrides = {payment.id: finance.refund_status(payment, finance.refund_cases(history))
+                     for payment, history in grouped.items()}
+        overrides = {payment_id: status for payment_id, status in overrides.items() if status}
+        effective = case(overrides, value=Payment.id, else_=Payment.reconciliation_state) if overrides else Payment.reconciliation_state
+        query = query.filter(effective.in_(("NEEDS_REVIEW", "REFUND_REVIEW")) if state == "NEEDS_REVIEW"
+                             else effective == state)
     pagination = query.order_by(Payment.updated_at.desc()).paginate(page=request.args.get("page", 1, type=int), per_page=30, error_out=False)
     duplicate_claims = {payment.id: transfer_claims(payment) for payment in pagination.items}
     blocked_ids = {payment.id for payment in pagination.items if any(claim.status in ("SUBMITTED", "VERIFIED") for claim in duplicate_claims[payment.id])}
     return render_template("payments/admin.html", rows=pagination.items, pagination=pagination,
                            status="ALL", format_dt=format_dt_pht, duplicate_claims=duplicate_claims,
                            blocked_ids=blocked_ids, recon_transitions=TRANSITIONS,
-                           reconciliation_mode=True, recon_state=state, recon_states=STATES)
+                           reconciliation_mode=True, recon_state=state, recon_states=states)
+
+
+def legacy_reconciliation_options(payment, allocated, history):
+    options = TRANSITIONS.get(payment.reconciliation_state, ())
+    if not allocated:
+        return options
+    if history:
+        return ()
+    return tuple(state for state in options if state not in ("REFUND_PENDING", "REFUNDED"))
+
+
+@payments.context_processor
+def reconciliation_template_context():
+    def reconciliation_view(payment):
+        history = finance.events(payment.id) if payment.status == "VERIFIED" else []
+        status = finance.refund_status(payment, finance.refund_cases(history))
+        allocated = current_user.is_admin and finance.allocation(payment, payment.appointment) is not None
+        return status, legacy_reconciliation_options(payment, allocated, history), allocated
+    return {"reconciliation_view": reconciliation_view}
 
 
 @payments.route("/api/admin/payments/<int:payment_id>/reconcile", methods=["POST"])
@@ -500,6 +635,11 @@ def reconcile(payment_id):
         if payment is None:
             return error("Payment not found.", 404)
         appointment = Appointment.query.filter_by(id=payment.appointment_id).populate_existing().with_for_update().one()
+        allocated = finance.allocation(payment, appointment)
+        history = finance.events(payment.id) if allocated else []
+        state = data.get("state")
+        if allocated and (history or state in ("REFUND_PENDING", "REFUNDED")):
+            raise ReconciliationError("Use the financial records page for refunds on allocated payments.")
         decide(payment, appointment, current_user.id, data)
         db.session.commit()
     except ReconciliationError as exc:
@@ -509,3 +649,182 @@ def reconcile(payment_id):
         db.session.rollback()
         return error("Reconciliation could not be saved. Please retry.", 503)
     return jsonify(ok=True, payment=details(payment), message="External confirmation recorded. The application did not process a refund or move money.")
+
+
+def verified_finances(provider_id=None, *, participant_id=None):
+    query = (Payment.query.join(Appointment).filter(Payment.status == "VERIFIED")
+             .order_by(Payment.id.desc()))
+    if provider_id is not None:
+        query = query.filter(Appointment.provider_id == provider_id)
+    if participant_id is not None:
+        query = query.filter(or_(Appointment.provider_id == participant_id, Appointment.student_id == participant_id))
+    for payment in query:
+        appointment = payment.appointment
+        journal = finance.allocation(payment, appointment)
+        history = finance.events(payment.id)
+        yield payment, journal, history
+
+
+@payments.get("/provider/earnings")
+@login_required
+def provider_earnings():
+    totals = dict(earned=0, pending=0, payable=0, paid=0)
+    payouts = []
+    for payment, journal, history in verified_finances(current_user.id):
+        if journal is None:
+            continue
+        balances = finance.balances(journal, payment.appointment, history)
+        for key in totals:
+            totals[key] += balances[key]
+        payouts.extend(event for event in history if event.action == "payout_recorded")
+    payouts.sort(key=lambda event: event.id, reverse=True)
+    return render_template("payments/earnings.html", totals=totals, payouts=payouts, money=format_centavos)
+
+
+def format_centavos(amount):
+    major, minor = divmod(amount, 100)
+    return f"PHP {major:,}.{minor:02d}"
+
+
+def payout_recovery_context(payment_id, request_id, actor_id):
+    pending = session.get("payout_recovery")
+    if (pending and pending["payment_id"] == payment_id
+            and pending["actor_id"] == actor_id and pending["request_id"] == request_id):
+        return pending
+    return None
+
+
+def payout_recovery_page(pending, *, fresh=False):
+    status = "uncertain"
+    balance = entry = None
+    if fresh:
+        try:
+            payment = db.session.get(Payment, pending["payment_id"], populate_existing=True)
+            if payment is not None and payment.status == "VERIFIED":
+                journal = finance.allocation(payment, payment.appointment)
+                if journal is not None:
+                    request_id = uuid.UUID(pending["request_id"])
+                    matches = finance.financial_events().filter_by(correlation_id=request_id).all()
+                    if not matches:
+                        finance.assert_unique_reference("payout_recorded", pending["reference"])
+                        status = "not_found"
+                    elif len(matches) == 1:
+                        candidate = matches[0]
+                        if (candidate.target_type == "payment_finance"
+                                and candidate.target_id == payment.id
+                                and candidate.actor_id == pending["actor_id"]
+                                and candidate.action == "payout_recorded"
+                                and (candidate.after or {}).get("request_fingerprint") == pending["fingerprint"]
+                                and candidate.after.get("reference") == pending["reference"]
+                                and LedgerTransaction.query.filter_by(
+                                    payment_id=payment.id, admin_audit_id=candidate.id,
+                                    kind="settlement", sealed=True,
+                                    original_transaction_id=journal.id,
+                                ).count() == 1):
+                            entry = candidate
+                            status = "recorded"
+                    if status != "uncertain":
+                        balance = finance.balances(journal, payment.appointment, finance.events(payment.id))["payable"]
+        except (SQLAlchemyError, ReconciliationError):
+            db.session.rollback()
+            status = "uncertain"
+    return render_template("payments/finance.html", recovery=pending, recovery_status=status,
+                           recovered_payout=entry, recovery_balance=balance, money=format_centavos), (
+                               503 if status == "uncertain" else 200
+                           )
+
+
+@payments.get("/admin/payments/finance")
+@admin_required
+def financial_records():
+    if "recover" in request.args:
+        pending = payout_recovery_context(request.args.get("payment_id", type=int),
+                                          request.args["recover"], current_user.id)
+        if pending is None:
+            return error("Payout recovery not found.", 404)
+        return payout_recovery_page(pending, fresh=True)
+    try:
+        operations_ready = finance.approval_ready() is True
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.warning("Could not check financial ledger readiness.")
+        operations_ready = False
+    selected_id = request.args.get("payment_id", type=int)
+    selected = None
+    rows = []
+    manual = []
+    for payment, journal, history in verified_finances():
+        cases = finance.refund_cases(history)
+        balances = finance.balances(journal, payment.appointment, history) if journal else None
+        legacy = journal is None or payment.reconciliation_state in ("REFUND_PENDING", "REFUNDED")
+        pending = any(finance.needs_follow_up(case) for case in cases.values())
+        row = dict(payment=payment, balances=balances, cases=cases, legacy=legacy,
+                   refund_status=finance.refund_status(payment, cases),
+                   can_approve=all("confirmed" in case for case in cases.values()),
+                   payouts=[event for event in history if event.action == "payout_recorded"],
+                   manual_notes=[event for event in history if event.action == "legacy_reviewed"])
+        if legacy or pending:
+            manual.append(row)
+        rows.append(row)
+        if payment.id == selected_id:
+            selected = row
+    return render_template("payments/finance.html", rows=rows, manual=manual, selected=selected,
+                           money=format_centavos, new_request_id=uuid.uuid4,
+                           operations_ready=operations_ready, open_discrepancy=finance.open_discrepancy)
+
+
+@payments.post("/admin/payments/<int:payment_id>/finance/<action>")
+@admin_required
+def update_financial_record(payment_id, action):
+    if action not in ("payout_recorded", "legacy_reviewed", *finance.REFUND_HISTORY_ACTIONS):
+        return error("Unknown financial action.", 404)
+    data = request.form
+    recovery = None
+    try:
+        request_id = finance.financial_request(data)
+        if action == "payout_recorded":
+            actor_id = current_user.id
+            if "recover" in request.args:
+                pending = payout_recovery_context(payment_id, request.args["recover"], actor_id)
+                if pending is None:
+                    return error("Payout recovery not found.", 404)
+                if (str(request_id.id) != pending["request_id"]
+                        or request_id.fingerprint != pending["fingerprint"]):
+                    raise ReconciliationError("Retry with the original payout details and request ID.")
+            recovery = dict(payment_id=payment_id, actor_id=actor_id, request_id=str(request_id.id),
+                            fingerprint=request_id.fingerprint, reference=finance.reference(data))
+        elif "recover" in request.args:
+            return error("Payout recovery not found.", 404)
+        finance.write_ready()
+        payment = Payment.query.filter_by(id=payment_id).populate_existing().with_for_update().first()
+        if payment is None or payment.status != "VERIFIED":
+            raise ReconciliationError("Verified payment not found.", 404)
+        appointment = Appointment.query.filter_by(id=payment.appointment_id).populate_existing().with_for_update().one()
+        history = finance.events(payment.id)
+        if finance.is_recorded_request(request_id, payment, current_user.id, action):
+            db.session.rollback()
+            return redirect(url_for("payments.financial_records", payment_id=payment_id), code=303)
+        journal = finance.allocation(payment, appointment)
+        manual_only = journal is None or payment.reconciliation_state in ("REFUND_PENDING", "REFUNDED")
+        if manual_only:
+            if action != "legacy_reviewed":
+                raise ReconciliationError("This payment requires manual reconciliation.")
+            notes = finance.text_field(data.get("reason"), "manual reconciliation notes")
+            finance.audit(payment, current_user.id, action, request_id, {"reason": notes})
+        elif action == "legacy_reviewed":
+            raise ReconciliationError("This payment has an allocation and uses the normal financial workflow.")
+        elif action == "payout_recorded":
+            finance.record_payout(payment, appointment, journal, history, current_user.id, request_id, data)
+        else:
+            finance.change_refund(payment, appointment, journal, history, current_user.id, request_id, action, data)
+        db.session.commit()
+    except ReconciliationError as exc:
+        db.session.rollback()
+        return error(exc.message, exc.status)
+    except SQLAlchemyError:
+        db.session.rollback()
+        if recovery is not None:
+            session["payout_recovery"] = recovery
+            return payout_recovery_page(recovery)
+        return error("Financial record could not be confirmed. Reload before retrying.", 503)
+    return redirect(url_for("payments.financial_records", payment_id=payment_id), code=303)

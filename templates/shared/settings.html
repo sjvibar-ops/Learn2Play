@@ -272,26 +272,9 @@
                     </form>
                 </div>
 
-                <!-- 2FA Section -->
                 <div class="settings-panel" style="margin-top: 20px;">
-                    <div class="panel-header">
-                        <div>
-                            <h2>Two-Factor Authentication (2FA)</h2>
-                            <p>Add an extra layer of protection requiring an authenticator code when signing in.</p>
-                        </div>
-                        <span class="pill a">Recommended</span>
-                    </div>
-
-                    <div class="preference-toggle-item">
-                        <div class="toggle-text">
-                            <strong>Require Two-Factor Verification</strong>
-                            <p>Protect your sessions and payouts from unauthorized logins.</p>
-                        </div>
-                        <label class="switch-toggle" aria-label="Toggle Two-factor authentication">
-                            <input type="checkbox" class="settings-toggle-input" data-preference="twoFactor">
-                            <span class="switch-slider"></span>
-                        </label>
-                    </div>
+                    <h2>Two-factor authentication</h2>
+                    <p>Two-factor authentication is currently unavailable.</p>
                 </div>
             </div>
 
@@ -390,20 +373,8 @@
                     </div>
 
                     {% if config.DISCORD_LINKING_ENABLED %}
-                    <section class="role-applications" aria-labelledby="discord-account-heading">
-                        <h3 id="discord-account-heading">Discord account</h3>
-                        <p>Link Discord to check your Learn2Play server membership.</p>
-                        <form method="post" action="{{ url_for('discord_accounts.connect') }}">
-                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                            <button type="submit" class="view-btn">Link Discord</button>
-                        </form>
-                        <form method="post" action="{{ url_for('discord_accounts.disconnect') }}">
-                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                            <button type="submit" class="view-btn">Unlink Discord</button>
-                        </form>
-                        <a href="{{ url_for('discord_accounts.guild_status') }}">Check server membership</a>
-                    </section>
-                    {% endif %}
+<section class="role-applications" id="discordAccountPanel" aria-labelledby="discord-account-heading" data-status-url="{{ url_for('discord_accounts.status') }}" data-guild-status-url="{{ url_for('discord_accounts.guild_status') }}"><h3 id="discord-account-heading">Discord account</h3><p id="discordAccountStatus" role="status" aria-live="polite">Checking Discord link status?</p><form id="discordConnectForm" method="post" action="{{ url_for('discord_accounts.connect') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="view-btn">Link Discord</button></form><form id="discordDisconnectForm" method="post" action="{{ url_for('discord_accounts.disconnect') }}" hidden><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="view-btn">Unlink Discord</button></form><button id="discordGuildCheck" type="button" class="view-btn" hidden>Check server membership</button><p id="discordGuildStatus" role="status" aria-live="polite"></p></section>
+{% endif %}
                     <section class="role-applications" id="roleApplications" aria-labelledby="roleApplicationsTitle">
                         <div class="role-applications-head">
                             <h3 id="roleApplicationsTitle">Teacher &amp; Coach applications</h3>
@@ -423,69 +394,19 @@
             <!-- TAB 4: Notifications & Preferences -->
             <div class="settings-tab-panel" id="tab-notifications" role="tabpanel">
                 <div class="settings-panel">
-                    <div class="panel-header">
-                        <div>
-                            <h2>Notification Preferences</h2>
-                            <p>Choose what alerts and announcements you receive from Learn2Play.</p>
-                        </div>
-                        <span class="panel-category-tag">ALERTS</span>
-                    </div>
-
-                    <div class="preferences-group">
-                        <div class="preference-toggle-item">
-                            <div class="toggle-text">
-                                <strong>Session Booking Reminders</strong>
-                                <p>Receive calendar updates and email alerts 1 hour before scheduled sessions.</p>
-                            </div>
-                            <label class="switch-toggle" aria-label="Toggle booking reminders">
-                                <input type="checkbox" class="settings-toggle-input" data-preference="bookingReminders" checked>
-                                <span class="switch-slider"></span>
-                            </label>
-                        </div>
-
-                        <div class="preference-toggle-item">
-                            <div class="toggle-text">
-                                <strong>Account &amp; Security Alerts</strong>
-                                <p>Crucial notices about new sign-ins, password updates, and payout requests.</p>
-                            </div>
-                            <label class="switch-toggle" aria-label="Toggle security alerts">
-                                <input type="checkbox" class="settings-toggle-input" data-preference="emailNotifications" checked>
-                                <span class="switch-slider"></span>
-                            </label>
-                        </div>
-
-                        <div class="preference-toggle-item">
-                            <div class="toggle-text">
-                                <strong>Platform News &amp; Learning Tips</strong>
-                                <p>Periodic updates on top coaches, new courses, and community tournaments.</p>
-                            </div>
-                            <label class="switch-toggle" aria-label="Toggle marketing offers">
-                                <input type="checkbox" class="settings-toggle-input" data-preference="marketingOffers">
-                                <span class="switch-slider"></span>
-                            </label>
-                        </div>
-
-                        <div class="preference-toggle-item">
-                            <div class="toggle-text">
-                                <strong>Sound Effects</strong>
-                                <p>Play a chime when a tutor joins a call or when new direct messages arrive.</p>
-                            </div>
-                            <label class="switch-toggle" aria-label="Toggle sound effects">
-                                <input type="checkbox" class="settings-toggle-input" data-preference="soundEffects" checked>
-                                <span class="switch-slider"></span>
-                            </label>
-                        </div>
-                    </div>
+                    <h2>Notifications</h2>
+                    <p>In-app notifications are not available yet.</p>
+                    <p>Email, SMS, and push delivery are currently unavailable.</p>
                 </div>
             </div>
 
-            <!-- TAB 5: Danger Zone & Privacy -->
+            <!-- TAB 5: Data & Privacy -->
             <div class="settings-tab-panel" id="tab-danger-zone" role="tabpanel">
                 <div class="settings-panel">
                     <div class="panel-header">
                         <div>
                             <h2>Data Export &amp; Privacy</h2>
-                            <p>Download a copy of your session logs, reviews, and transaction history.</p>
+                            <p>Download a copy of the account information available for export.</p>
                         </div>
                         <span class="panel-category-tag">PRIVACY</span>
                     </div>
@@ -493,37 +414,15 @@
                     <div class="action-row-card">
                         <div>
                             <strong>Export Personal Data</strong>
-                            <p>Download your complete account data bundle as a JSON archive.</p>
+                            <p>The JSON archive contains your account profile, session totals, application summaries, and uploaded credential filenames.</p>
                         </div>
-                        <button type="button" class="view-btn" id="exportDataBtn">Download Archive</button>
+                        <a class="view-btn" href="{{ url_for('main.export_user_data') }}">Download account archive</a>
                     </div>
                 </div>
 
-                <!-- Danger Zone Card -->
-                <div class="settings-panel danger-zone-panel" style="margin-top: 24px;">
-                    <div class="panel-header">
-                        <div>
-                            <h2 class="danger-heading">Danger Zone</h2>
-                            <p>Irreversible actions related to your Learn2Play account.</p>
-                        </div>
-                        <span class="pill" style="background: rgba(248,113,113,0.15); color: var(--danger);">CAUTION</span>
-                    </div>
-
-                    <div class="danger-action-item">
-                        <div>
-                            <strong>Deactivate Account</strong>
-                            <p>Temporarily disable your profile, hide your tutor listings, and pause active subscriptions.</p>
-                        </div>
-                        <button type="button" class="danger-btn outline" id="deactivateBtn">Deactivate</button>
-                    </div>
-
-                    <div class="danger-action-item" style="border-top: 1px solid var(--line); padding-top: 16px;">
-                        <div>
-                            <strong>Delete Account Permanently</strong>
-                            <p>Permanently remove your account, lesson records, ratings, and active sessions. This action cannot be undone.</p>
-                        </div>
-                        <button type="button" class="danger-btn" id="deleteAccountBtn">Delete Account</button>
-                    </div>
+                <div class="settings-panel" style="margin-top: 24px;">
+                    <h2>Account closure</h2>
+                    <p>Account closure requests are currently unavailable. This page does not disable your account or delete data.</p>
                 </div>
             </div>
 
@@ -531,9 +430,9 @@
             <div class="settings-support-card">
                 <div>
                     <h3>Have questions about your account?</h3>
-                    <p>Our support team is available 24/7 to help with verifications, payouts, or security concerns.</p>
+                    <p>Online support contact is currently unavailable. Find answers in Help.</p>
                 </div>
-                <a class="view-btn" href="{{ url_for('main.help') }}">Contact Support</a>
+                <a class="view-btn" href="{{ url_for('main.help') }}">Visit Help</a>
             </div>
         </main>
     </div>

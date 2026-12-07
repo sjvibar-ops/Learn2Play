@@ -1,0 +1,157 @@
+{% if not recovery %}{% extends 'payments/base.html' %}{% endif %}
+{% macro start_form(action, case_id=none) %}
+<form method="post" action="{{ url_for('payments.update_financial_record', payment_id=selected.payment.id, action=action) }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="request_id" value="{{ new_request_id() }}">
+  {% if case_id is not none %}<input type="hidden" name="case_id" value="{{ case_id }}">{% endif %}
+  <fieldset class="finance-controls"{% if not operations_ready %} disabled aria-describedby="finance-readiness"{% endif %}>
+{% endmacro %}
+{% block content %}
+{% if recovery %}
+<main>
+  <h1>Payout recording recovery</h1>
+  <p>Payment #{{ recovery.payment_id }} · External reference: {{ recovery.reference }}</p>
+  <p>Learn2Play records transfers made outside the website. Do not send the money again.</p>
+  {% if recovery_status == 'recorded' %}
+    <p role="status">Payout recorded. A fresh read found the matching sealed payout record.</p>
+    <p>{{ money(recovered_payout.after.amount) }} · {{ recovered_payout.after.paid_at }}</p>
+  {% elif recovery_status == 'not_found' %}
+    <p role="status">No matching payout record was found in the fresh read.</p>
+    <p>If you already sent this transfer, re-enter the original details exactly to retry recording it with the same request ID.</p>
+    <form method="post" action="{{ url_for('payments.update_financial_record', payment_id=recovery.payment_id, action='payout_recorded', recover=recovery.request_id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="request_id" value="{{ recovery.request_id }}">
+      <label>Amount in centavos <input type="number" name="amount" min="1" required></label>
+      <label>Original external reference <input name="reference" maxlength="120" required></label>
+      <label>Original masked destination or destination reference <input name="destination" maxlength="100" required></label>
+      <label>Original external payout date and time with timezone <input name="paid_at" required></label>
+      <button type="submit">Retry recording the same payout</button>
+    </form>
+  {% else %}
+    <p role="status">The payout recording result is uncertain. Check the record before retrying.</p>
+    <p><a href="{{ url_for('payments.financial_records', payment_id=recovery.payment_id, recover=recovery.request_id) }}">Check payout history for this payment</a></p>
+  {% endif %}
+  {% if recovery_balance is not none %}<p>Current payable balance: {{ money(recovery_balance) }}.</p>{% endif %}
+  {% if recovery_status != 'uncertain' %}
+    <p><a href="{{ url_for('payments.financial_records', payment_id=recovery.payment_id) }}">View this payment and its payout history</a></p>
+  {% endif %}
+</main>
+{% else %}
+<nav class="payment-filters"><a href="{{ url_for('payments.admin_payments') }}">Verification queue</a><a href="{{ url_for('payments.reconciliation_queue') }}">Booking-end reconciliation queue</a></nav>
+<h1>Payouts and refund records</h1>
+<div class="payment-notice" id="finance-readiness">
+  {% if operations_ready %}
+    <p>Financial operations are available.</p>
+  {% else %}
+    <p>Financial operations are temporarily unavailable. You can still view balances, payout history, and reconciliation records.</p>
+    <a href="{{ url_for('payments.financial_records', payment_id=selected.payment.id if selected else none) }}">Check availability again</a>
+  {% endif %}
+</div>
+{% if selected %}
+<section class="payment-card">
+  <h2>Payment {{ selected.payment.reference }}</h2>
+  {% if selected.refund_status %}<p>Refund status: {{ selected.refund_status }}</p>{% endif %}
+  <p>Booking #{{ selected.payment.appointment_id }} · {{ selected.payment.appointment.provider.display_name }}</p>
+  {% if selected.legacy %}
+    <p>This payment requires manual reconciliation and is excluded from payout recording.</p>
+    {{ start_form('legacy_reviewed') }}
+    <label>Review notes<textarea name="reason" minlength="5" maxlength="500" required></textarea></label>
+    <button type="submit">Record manual review notes</button></fieldset></form>
+    {% for note in selected.manual_notes %}<p>{{ note.created_at }} UTC · Admin #{{ note.actor_id }} · {{ note.after.reason }}</p>{% endfor %}
+  {% else %}
+    <p>Payable for this booking: {{ money(selected.balances.payable) }}. Recorded payouts: {{ money(selected.balances.paid) }}.</p>
+    {% if selected.balances.payable > 0 %}
+    <h3>Record a payout already sent externally</h3>
+    {{ start_form('payout_recorded') }}
+    <label>Amount in centavos<input type="number" name="amount" min="1" max="{{ selected.balances.payable }}" required></label>
+    <label>External reference<input name="reference" maxlength="120" required></label>
+    <label>Masked destination or destination reference<input name="destination" maxlength="100" required></label>
+    <label>External payout date and time with timezone<input name="paid_at" placeholder="2026-12-04T09:00:00+08:00" required></label>
+    <button type="submit">Record external payout</button></fieldset></form>
+    {% endif %}
+    {% for payout in selected.payouts %}
+    <p>{{ money(payout.after.amount) }} · {{ payout.after.paid_at }} · {{ payout.after.reference }} · {{ payout.after.destination }} · recorded by admin #{{ payout.actor_id }}</p>
+    {% endfor %}
+    {% if selected.can_approve and selected.payment.appointment.status in ('completed', 'cancelled', 'rejected') %}
+    <h3>Approve a refund decision</h3>
+    {{ start_form('refund_approved') }}
+    <label>Refund amount in centavos<input type="number" name="amount" min="1" required></label>
+    <label>Platform portion in centavos (optional override)<input type="number" name="platform" min="0"></label>
+    <label>Decision reason, including justification for any override<textarea name="reason" minlength="5" maxlength="500" required></textarea></label>
+    <button type="submit">Approve decision</button></fieldset></form>
+    {% endif %}
+    {% for case_id, case in selected.cases.items() %}
+    <h3>Refund case #{{ case_id }}</h3>
+    <p>Current decision by admin #{{ case.terms.actor_id }} for {{ money(case.terms.after.amount) }}. Platform {{ money(case.terms.after.platform) }} · Provider {{ money(case.terms.after.provider) }}.</p>
+    <p>{{ case.terms.after.reason }}</p>
+    {% for correction in case.corrections %}
+      <p>{{ correction.created_at }} UTC · Admin #{{ correction.actor_id }} ·
+      {% if correction.action == 'refund_approval_corrected' %}Amount corrected from {{ money(correction.after.previous_amount) }} to {{ money(correction.after.amount) }}
+      {% else %}Reference corrected from {{ correction.after.previous_reference }} to {{ correction.after.reference }}{% endif %}
+      · {{ correction.after.reason }}</p>
+    {% endfor %}
+    {% if 'recorded' not in case %}
+      {{ start_form('refund_approval_corrected', case_id) }}
+      <label>Corrected refund amount in centavos<input type="number" name="amount" min="1" value="{{ case.terms.after.amount }}" required></label>
+      <label>Platform portion in centavos (optional override)<input type="number" name="platform" min="0" value="{{ case.terms.after.platform if case.terms.after.override else '' }}"></label>
+      <label>Correction reason<textarea name="reason" minlength="5" maxlength="500" required></textarea></label>
+      <button type="submit">Correct refund decision</button></fieldset></form>
+      {{ start_form('refund_recorded', case_id) }}
+      <label>External reference<input name="reference" maxlength="120" required></label>
+      <label>External amount in centavos<input type="number" name="amount" min="1" value="{{ case.terms.after.amount }}" required></label>
+      <button type="submit">Record external refund details</button></fieldset></form>
+    {% elif 'confirmed' not in case %}
+      <p>External record {{ case.recorded.after.reference }} is awaiting confirmation.</p>
+      {{ start_form('refund_reference_corrected', case_id) }}
+      <label>Corrected external reference<input name="reference" maxlength="120" required></label>
+      <label>Correction reason<textarea name="reason" minlength="5" maxlength="500" required></textarea></label>
+      <button type="submit">Correct external reference</button></fieldset></form>
+      {% if not open_discrepancy(case) %}
+      {{ start_form('refund_confirmed', case_id) }}
+      <input type="hidden" name="expected_record_id" value="{{ case.recorded.id }}">
+      <label><input type="checkbox" name="account_holder_confirmed" value="yes" required> The authorized account holder confirmed the refund was sent.</label>
+      <label>Document confirmation from the authorized account holder that the refund was sent<textarea name="reason" minlength="5" maxlength="500" required></textarea></label>
+      <button type="submit">Record confirmation of funds sent</button></fieldset></form>
+      {% endif %}
+    {% else %}
+      <p>External refund confirmed · {{ case.confirmed.after.reference }} · admin #{{ case.confirmed.actor_id }}</p>
+      {% if case.confirmed.after.manual_centavos and 'resolved' not in case %}
+        <p>{{ money(case.confirmed.after.manual_centavos) }} of the provider share was already paid and requires manual resolution.</p>
+        {{ start_form('refund_resolved', case_id) }}
+        <label>Manual resolution notes<textarea name="reason" minlength="5" maxlength="500" required></textarea></label>
+        <button type="submit">Record manual resolution</button></fieldset></form>
+      {% elif 'resolved' in case %}
+        <p>Resolved by admin #{{ case.resolved.actor_id }} · {{ case.resolved.after.reason }}</p>
+      {% endif %}
+    {% endif %}
+    {% if 'recorded' in case %}
+      {% if open_discrepancy(case) %}
+        <p>Refund discrepancy under manual review · {{ case.discrepancy.after.reason }}</p>
+        {{ start_form('refund_discrepancy_resolved', case_id) }}
+        <label>Manual resolution notes<textarea name="reason" minlength="5" maxlength="500" required></textarea></label>
+        <button type="submit">Close discrepancy review</button></fieldset></form>
+      {% else %}
+        {% if 'discrepancy_resolved' in case %}<p>Discrepancy review closed · {{ case.discrepancy_resolved.after.reason }}</p>{% endif %}
+        {{ start_form('refund_discrepancy', case_id) }}
+        <label>Refund discrepancy notes<textarea name="reason" minlength="5" maxlength="500" required></textarea></label>
+        <button type="submit">Flag discrepancy for manual review</button></fieldset></form>
+      {% endif %}
+    {% endif %}
+    {% endfor %}
+  {% endif %}
+</section>
+{% endif %}
+<section class="payment-card">
+  <h2>Manual reconciliation and refunds in progress</h2>
+  {% for row in manual %}
+    <p><a href="{{ url_for('payments.financial_records', payment_id=row.payment.id) }}">{{ row.payment.reference }}</a> · {{ 'Manual reconciliation' if row.legacy else 'Refund requires follow-up' }}</p>
+  {% else %}<p>No cases awaiting review.</p>{% endfor %}
+</section>
+<section class="payment-card">
+  <h2>Verified payments</h2>
+  {% for row in rows %}
+    <p><a href="{{ url_for('payments.financial_records', payment_id=row.payment.id) }}">{{ row.payment.reference }}</a> · {{ row.payment.appointment.provider.display_name }}{% if not row.legacy %} · {{ money(row.balances.payable) }} payable{% endif %}</p>
+  {% else %}<p>No verified payments.</p>{% endfor %}
+</section>
+{% endif %}
+{% endblock %}

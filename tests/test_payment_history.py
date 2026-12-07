@@ -74,6 +74,40 @@ def test_rejection_resubmission_and_approval_preserve_all_snapshots(f):
     assert len(rows(f)) == 4
 
 
+@pytest.mark.parametrize("action", ["approve", "reject"])
+def test_stale_admin_review_cannot_change_resubmitted_receipt(f, action):
+    assert f.upload().status_code == 200
+    f.login(f.admin)
+    original_revision = f.payment.submission_revision
+    page = f.client.get("/admin/payments")
+    assert page.status_code == 200 and f'data-revision="{original_revision}"'.encode() in page.data
+
+    # A second review rejects A, which allows the student to submit B.
+    assert f.review("reject", reason="Original receipt could not be verified").status_code == 200
+    f.login(f.student)
+    assert f.upload(name="replacement.png").status_code == 200
+    replacement = f.payment.submission_revision
+    assert replacement == original_revision + 1
+    fields = ("receipt_path", "transaction_reference", "method", "submitted_at", "updated_at",
+              "submission_revision", "status", "reviewed_by", "reviewed_at", "rejection_reason")
+    before = tuple(getattr(f.payment, field) for field in fields)
+    event_ids = [event.id for event in rows(f)]
+
+    stale = f.review(action, expected_revision=original_revision, reason="Reviewed original receipt")
+    assert stale.status_code == 409
+    assert "receipt revision changed" in stale.json["message"]
+    assert "Reload" in stale.json["message"]
+    assert f.payment.status == "SUBMITTED"
+    assert tuple(getattr(f.payment, field) for field in fields) == before
+    assert [event.id for event in rows(f)] == event_ids
+
+    reloaded = f.client.get("/admin/payments")
+    assert reloaded.status_code == 200 and f'data-revision="{replacement}"'.encode() in reloaded.data
+    assert f.review(action, expected_revision=replacement, reason="Reviewed replacement receipt").status_code == 200
+    assert f.payment.status == ("VERIFIED" if action == "approve" else "REJECTED")
+    assert rows(f)[-1].revision == replacement
+
+
 def test_owner_history_hides_reviewer_identity_paths_and_other_students(f):
     old_path, event_id = cycle(f)
     result = f.client.get(f'/api/payments/bookings/{f.booking.id}').json
@@ -248,7 +282,7 @@ def test_history_events_do_not_authorize_payment_or_award_xp(f):
 def test_new_migration_is_additive_frozen_and_single_head_without_execution():
     root = Path(__file__).resolve().parents[1]
     scripts = ScriptDirectory(str(root/'migrations'))
-    assert scripts.get_heads() == ['83ca40c9f279']
+    assert scripts.get_heads() == ['91e7afb630cd']
     assert scripts.get_revision('e9b7c2d41a60').down_revision == 'c7e4a1b92d60'
     source = (root/'migrations/versions/e9b7c2d41a60_payment_audit_history.py').read_text(encoding='utf-8')
     tree = ast.parse(source)

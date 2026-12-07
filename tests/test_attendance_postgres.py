@@ -16,10 +16,15 @@ from datetime import timedelta
 from unittest.mock import patch
 
 import psycopg
+from sqlalchemy import event
 from __init__ import create_app
 from extensions import db
 from models import Appointment, User, XpEvent, utcnow
 import attendance
+
+
+class RehearsalIdentityError(RuntimeError):
+    pass
 
 
 class PostgresAttendanceConcurrencyTests(unittest.TestCase):
@@ -37,21 +42,28 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
         cls.cluster=Path(cls.temp.name)/'cluster'
         cls.server=None
         cls.log=None
+        cls.server_started = None
+        cls.version = subprocess.check_output(
+            [str(cls.bin / "postgres"), "--version"], text=True, creationflags=cls.flags
+        ).strip().rsplit(" ", 1)[-1]
         try:
             # This cluster is discarded, so a durability sync at initialization is unnecessary.
             result=subprocess.run([str(cls.bin/'initdb'),'-D',str(cls.cluster),'-U','l2_attendance_test','--auth=trust','--encoding=UTF8','--no-locale','--no-sync'],capture_output=True,timeout=240,creationflags=cls.flags)
             if result.returncode:
-                raise RuntimeError('initdb failed for disposable cluster')
+                diagnostic = result.stderr.decode(errors="replace").replace(str(cls.cluster), "<temporary cluster>")
+                raise RuntimeError(f"Disposable initdb failed (exit {result.returncode}): {diagnostic.strip()}")
             with socket.socket() as sock:
                 sock.bind(('127.0.0.1',0))
                 cls.port=sock.getsockname()[1]
+            if cls.port in (5432, 55434):
+                raise RehearsalIdentityError("Refusing an existing PostgreSQL port")
             cls.log=open(Path(cls.temp.name)/'postgres.log','w',encoding='utf-8')
             cls.server=subprocess.Popen([str(cls.bin/'postgres'),'-D',str(cls.cluster),'-h','127.0.0.1','-p',str(cls.port),'-F'],stdout=cls.log,stderr=cls.log,creationflags=cls.flags)
             started=False
             deadline=time.monotonic()+30
             while time.monotonic()<deadline:
                 try:
-                    with psycopg.connect(host='127.0.0.1',port=cls.port,user='l2_attendance_test',dbname='postgres',connect_timeout=1,autocommit=True) as connection:
+                    with cls.connect_verified("postgres", "l2_attendance_test", bootstrap=True) as connection:
                         connection.execute('CREATE DATABASE attendance_test')
                     started=True
                     break
@@ -66,9 +78,87 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
             raise
 
     @classmethod
+    def postmaster_identity(cls):
+        if cls.server is None or cls.server.poll() is not None:
+            raise RehearsalIdentityError("Disposable PostgreSQL process is not running")
+        try:
+            pid, directory, started, port, *_ = (cls.cluster / "postmaster.pid").read_text().splitlines()
+            identity = int(pid), Path(directory).resolve(), int(started), int(port)
+        except (OSError, ValueError) as exc:
+            raise RehearsalIdentityError("Cannot verify disposable PostgreSQL PID file") from exc
+        if identity[:2] != (cls.server.pid, cls.cluster.resolve()) or identity[3] != cls.port:
+            raise RehearsalIdentityError("Disposable PostgreSQL PID file does not match launched process")
+        return identity
+
+    @classmethod
+    def verify_connection(cls, connection, database, login, *, bootstrap=False):
+        postmaster = cls.postmaster_identity()
+        with connection.cursor(row_factory=psycopg.rows.tuple_row) as cursor:
+            cursor.execute("""
+                SELECT host(inet_server_addr()), inet_server_port(), current_database(),
+                       session_user, current_user, current_setting('server_version'),
+                       pg_postmaster_start_time()
+            """)
+            row = cursor.fetchone()
+            if (row is None or row[:5] != ("127.0.0.1", cls.port, database, login, login)
+                    or row[5].split()[0] != cls.version):
+                raise RehearsalIdentityError("Unexpected PostgreSQL endpoint, database, login, or version")
+            started = row[6]
+            if bootstrap:
+                cursor.execute("SHOW data_directory")
+                if Path(cursor.fetchone()[0]).resolve() != cls.cluster.resolve():
+                    raise RehearsalIdentityError("Unexpected PostgreSQL data directory")
+                cursor.execute("SELECT pg_catalog.pg_read_file('postmaster.pid', 0, 4096)")
+                pid, directory, created, port, *_ = cursor.fetchone()[0].splitlines()
+                if (int(pid), Path(directory).resolve(), int(created), int(port)) != postmaster:
+                    raise RehearsalIdentityError("Server PID file does not match launched process")
+            elif started != cls.server_started:
+                raise RehearsalIdentityError("Unexpected PostgreSQL postmaster startup identity")
+        if cls.postmaster_identity() != postmaster:
+            raise RehearsalIdentityError("Disposable PostgreSQL identity changed during verification")
+        if bootstrap:
+            cls.server_started = started
+
+    @classmethod
+    def connect_verified(cls, database, login, *, bootstrap=False, autocommit=True, **options):
+        connection = psycopg.connect(
+            host="127.0.0.1", hostaddr="127.0.0.1", port=cls.port, dbname=database,
+            user=login, connect_timeout=10, autocommit=autocommit, sslmode="disable",
+            gssencmode="disable", **options,
+        )
+        try:
+            cls.verify_connection(connection, database, login, bootstrap=bootstrap)
+            if not autocommit:
+                connection.rollback()
+        except BaseException:
+            connection.close()
+            raise
+        return connection
+
+    @classmethod
+    def guard_app(cls, app, database, login):
+        with app.app_context():
+            @event.listens_for(db.engine, "do_connect")
+            def connect(dialect, record, args, parameters):
+                options = {key: parameters[key] for key in ("context", "options") if key in parameters}
+                return cls.connect_verified(database, login, autocommit=False, **options)
+
+            @event.listens_for(db.engine, "checkout")
+            def checkout(connection, record, proxy):
+                cls.verify_connection(connection, database, login)
+                connection.rollback()
+        return app
+
+    @classmethod
     def stop_cluster(cls):
-        if cls.server is not None:
-            subprocess.run([str(cls.bin/'pg_ctl'),'-D',str(cls.cluster),'-m','immediate','-w','stop'],capture_output=True,timeout=30,creationflags=cls.flags)
+        if cls.server is not None and cls.server.poll() is None:
+            try:
+                cls.postmaster_identity()
+            except RehearsalIdentityError:
+                # The PID file is untrusted. Stop only the process we launched.
+                cls.server.terminate()
+            else:
+                subprocess.run([str(cls.bin/'pg_ctl'),'-D',str(cls.cluster),'-m','immediate','-w','stop'],capture_output=True,timeout=30,creationflags=cls.flags)
             cls.server.wait(timeout=10)
         if cls.log: cls.log.close()
         # Only the directory this class just created may be recursively cleaned.
@@ -81,6 +171,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
 
     def setUp(self):
         self.app=create_app(dict(TESTING=True,SECRET_KEY='isolated-postgres-test-key',WTF_CSRF_ENABLED=False,SQLALCHEMY_DATABASE_URI=self.uri,SQLALCHEMY_ENGINE_OPTIONS={'connect_args':{'options':'-c lock_timeout=5000 -c statement_timeout=10000'}}))
+        self.guard_app(self.app, "attendance_test", "l2_attendance_test")
         with self.app.app_context():
             db.create_all()
             student=User(display_name='Student',email='student@example.test',password_hash='test')
@@ -396,6 +487,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
         self.booking_resources()
         previous_app=self.app
         self.app=create_app(dict(TESTING=True,SECRET_KEY='isolated-isolation-test',WTF_CSRF_ENABLED=False,SQLALCHEMY_DATABASE_URI=self.uri,SQLALCHEMY_ENGINE_OPTIONS={'isolation_level':'REPEATABLE READ'}))
+        self.guard_app(self.app, "attendance_test", "l2_attendance_test")
         try:
             response=self.booking_request(self.student,self.provider,'10:00')
             self.assertEqual(response.status_code,503)
@@ -534,7 +626,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
             with client.session_transaction() as session:
                 session["_user_id"] = str(admin_id)
                 session["_fresh"] = True
-            self.assertEqual(client.post(f"/api/admin/payments/{payment_id}/reject", json={"reason":"Transfer not found"}).status_code, 200)
+            self.assertEqual(client.post(f"/api/admin/payments/{payment_id}/reject", json={"reason": "Transfer not found", "expected_revision": 1}).status_code, 200)
             barrier = threading.Barrier(2)
             results, failures = [], []
             def upload(*args, **kwargs):

@@ -50,11 +50,13 @@ class Config:
     # Production hosts must provide a stable, high-entropy secret explicitly.
     # Local development gets a process-local secret unless one is supplied.
     app_environment = os.environ.get("APP_ENV", "development").strip().lower()
+    APP_ENV = app_environment
     is_production = (
         app_environment == "production"
         or os.environ.get("VERCEL") == "1"
         or os.environ.get("RENDER") == "true"
     )
+    PAYMENT_RECEIPTS_LOCAL_ALLOWED = app_environment == "development" and not is_production
     secret_key = os.environ.get("SECRET_KEY", "").strip() or None
     if is_production and (not secret_key or len(secret_key) < 32):
         raise RuntimeError("Production requires a SECRET_KEY of at least 32 characters.")
@@ -80,9 +82,16 @@ class Config:
     MAX_CONTENT_LENGTH = 32 * 1024 * 1024
     PAYMENT_REQUEST_MAX_BYTES = 6 * 1024 * 1024
 
-    # Receipts must use a PRIVATE Supabase bucket. QR configuration is public.
+    # Receipts and QR images use separate private Supabase buckets.
     PAYMENT_RECEIPTS_BUCKET = os.environ.get("PAYMENT_RECEIPTS_BUCKET", "payment-receipts")
-    PAYMENT_QR_URL = os.environ.get("PAYMENT_QR_URL", "")
+    # Local receipt storage is an opt-in development aid. The adapter also
+    # validates that its directory is under the OS temporary directory.
+    PAYMENT_RECEIPTS_LOCAL_ENABLED = os.environ.get("PAYMENT_RECEIPTS_LOCAL_ENABLED", "false").strip().lower() == "true"
+    PAYMENT_RECEIPTS_LOCAL_DIR = os.environ.get("PAYMENT_RECEIPTS_LOCAL_DIR", "").strip()
+    if PAYMENT_RECEIPTS_LOCAL_ENABLED and not PAYMENT_RECEIPTS_LOCAL_ALLOWED:
+        raise RuntimeError("Local payment receipt storage is available only in local development.")
+    PAYMENT_QR_BUCKET = os.environ.get("PAYMENT_QR_BUCKET", "")
+    PAYMENT_QR_OBJECT = os.environ.get("PAYMENT_QR_OBJECT", "")
     PAYMENT_DEMO = os.environ.get("PAYMENT_DEMO", "true").lower() != "false"
     PAYMENT_LEDGER_APPROVAL_ENABLED = os.environ.get("PAYMENT_LEDGER_APPROVAL_ENABLED") == "true"
     PAYMENT_INSTRUCTIONS = os.environ.get("PAYMENT_INSTRUCTIONS", "Use the configured QR in your supported bank or e-wallet app. Enter the exact amount and keep the transaction reference.")

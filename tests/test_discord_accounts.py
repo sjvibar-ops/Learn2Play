@@ -62,8 +62,12 @@ def test_link_conflict_membership_and_unlink(linked_app, monkeypatch):
     first, second = signed_in(linked_app, 1), signed_in(linked_app, 2)
     state = start(first)
     assert finish(first, state).status_code == 302
-    assert finish(first, state).status_code == 400
-    assert finish(second, start(second)).status_code == 409
+    replay = finish(first, state)
+    assert replay.status_code == 302
+    assert "discord_link=failed" in replay.location
+    conflict = finish(second, start(second))
+    assert conflict.status_code == 302
+    assert "discord_link=conflict" in conflict.location
     assert first.get("/api/me/discord/guild-status").json["is_member"] is False
     with linked_app.app_context():
         assert db.session.get(DiscordAccount, 1).discord_id == IDENTITY
@@ -74,15 +78,21 @@ def test_link_conflict_membership_and_unlink(linked_app, monkeypatch):
 
 def test_invalid_expired_and_denied_callback(linked_app):
     client = signed_in(linked_app, 1)
-    assert finish(client, "bad").status_code == 400
+    invalid = finish(client, "bad")
+    assert invalid.status_code == 302
+    assert "discord_link=failed" in invalid.location
     state = start(client)
     with client.session_transaction() as session:
         session[discord_oauth.SESSION_KEY] = {
             **session[discord_oauth.SESSION_KEY], "expires_at": 0,
         }
-    assert finish(client, state).status_code == 400
+    expired = finish(client, state)
+    assert expired.status_code == 302
+    assert "discord_link=failed" in expired.location
     state = start(client)
-    assert client.get("/api/me/discord/callback", query_string={"state": state, "error": "access_denied"}).status_code == 400
+    response = client.get("/api/me/discord/callback", query_string={"state": state, "error": "access_denied"})
+    assert response.status_code == 302
+    assert "discord_link=cancelled" in response.location
 
 
 def test_authentication_feature_flag_and_redacted_errors(linked_app, monkeypatch, caplog):
@@ -94,8 +104,15 @@ def test_authentication_feature_flag_and_redacted_errors(linked_app, monkeypatch
 
     monkeypatch.setattr(discord_oauth, "fetch_identity", failed_exchange)
     response = finish(client, start(client))
-    assert response.status_code == 503
+    assert response.status_code == 302
+    assert "discord_link=unavailable" in response.location
     assert "mock-sensitive-response" not in response.get_data(as_text=True) + caplog.text
     assert response.headers["Referrer-Policy"] == "no-referrer"
     linked_app.config["DISCORD_LINKING_ENABLED"] = False
     assert client.post("/api/me/discord/connect").status_code == 404
+
+
+def test_settings_exposes_discord_link_state(linked_app):
+    client=signed_in(linked_app,1);page=client.get("/settings#roles");assert page.status_code==200;html=page.get_data(as_text=True)
+    assert 'id="discordAccountPanel"' in html and 'id="discordAccountStatus"' in html and 'id="discordGuildCheck"' in html
+    assert client.get("/api/me/discord").json=={"ok":True,"linked":False}
