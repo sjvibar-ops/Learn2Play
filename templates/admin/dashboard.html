@@ -102,6 +102,9 @@
       </section>
     </div>
 
+    <p id="dashboardStatus" role="status" aria-live="polite">Loading dashboard information...</p>
+    <button id="retryDashboard" type="button" hidden>Retry loading dashboard</button>
+
     <section class="admin-activity">
       <h2 class="admin-section-heading">Recent platform activity</h2>
       <div id="activityList" class="activity-list" aria-live="polite"><p class="stat-sub">Loading recent activity…</p></div>
@@ -133,42 +136,95 @@
           <div class="qa-title">Admin Settings</div>
           <div class="qa-desc">Configure platform-wide settings for Learn2Play.</div>
         </a>
+        <a class="qa-card" href="{{ url_for('payments.admin_payments') }}">
+          <div class="qa-icon">P</div>
+          <div class="qa-title">Verify payments</div>
+          <div class="qa-desc">Review submitted receipts and their current booking status.</div>
+        </a>
+        <a class="qa-card" href="{{ url_for('payments.financial_records') }}">
+          <div class="qa-icon">$</div>
+          <div class="qa-title">Payouts and refunds</div>
+          <div class="qa-desc">Review payable balances and record external financial outcomes.</div>
+        </a>
+        <a class="qa-card" href="{{ url_for('main.admin_attendance') }}">
+          <div class="qa-icon">A</div>
+          <div class="qa-title">Attendance disputes</div>
+          <div class="qa-desc">Review and resolve participant attendance disputes.</div>
+        </a>
       </div>
     </section>
   </div>
 
   <script src="{{ url_for('static', filename='js/script.js') }}" defer></script>
   <script>
-    // Load stats
-    fetch('/api/admin/stats', { credentials: 'same-origin' })
-      .then(r => r.json())
-      .then(data => {
-        if (!data.ok) return;
-        document.getElementById('sTotal').textContent    = data.total_users;
-        document.getElementById('sMentors').textContent  = data.total_mentors;
-        document.getElementById('sStudents').textContent = data.total_students;
-        document.getElementById('sCoaches').textContent  = data.total_coaches;
-        document.getElementById('sSessions').textContent = data.total_sessions;
-        document.getElementById('sBookingPending').textContent = data.pending_bookings;
-        document.getElementById('sUpcoming').textContent = data.upcoming_sessions;
-        document.getElementById('sPending').textContent  = data.pending_verifications;
-        document.getElementById('sReports').textContent  = data.open_reports;
-        document.getElementById('pendingBadge').textContent = data.pending_verifications + ' pending';
-        document.getElementById('reportsBadge').textContent = data.open_reports + ' open';
-        if (data.pending_verifications === 0) document.getElementById('pendingCard').classList.remove('urgent');
-        if (data.open_reports === 0) document.getElementById('reportsCard').classList.remove('urgent');
-        const list = document.getElementById('activityList');
-        list.replaceChildren();
-        if (!data.recent_activity || !data.recent_activity.length) {
-          const empty = document.createElement('p'); empty.className = 'stat-sub'; empty.textContent = 'No booking activity yet.'; list.appendChild(empty);
-        } else data.recent_activity.forEach(item => {
-          const row = document.createElement('div'); row.className = 'activity-row';
-          const summary = document.createElement('strong'); summary.textContent = `${item.student} requested ${item.topic} with ${item.mentor}`;
-          const meta = document.createElement('span'); meta.textContent = `${item.status} · ${item.created_at}`;
-          row.append(summary, meta); list.appendChild(row);
-        });
-      });
+    const dashboardStatus = document.getElementById('dashboardStatus');
+    const retryDashboard = document.getElementById('retryDashboard');
+    const activityList = document.getElementById('activityList');
+    const dashboardFields = {
+      sTotal: 'total_users', sMentors: 'total_mentors', sStudents: 'total_students',
+      sCoaches: 'total_coaches', sSessions: 'total_sessions', sBookingPending: 'pending_bookings',
+      sUpcoming: 'upcoming_sessions', sPending: 'pending_verifications', sReports: 'open_reports'
+    };
+    let dashboardLoaded = false;
+    let dashboardLoading = false;
 
+    async function loadDashboard() {
+      if (dashboardLoading) return;
+      dashboardLoading = true;
+      retryDashboard.hidden = true;
+      retryDashboard.disabled = true;
+      activityList.setAttribute('aria-busy', 'true');
+      dashboardStatus.textContent = dashboardLoaded ? 'Refreshing dashboard information...' : 'Loading dashboard information...';
+      try {
+        const response = await fetch('/api/admin/stats', {credentials: 'same-origin'});
+        const data = await response.json();
+        const countsValid = Object.values(dashboardFields).every(key => Number.isSafeInteger(data?.[key]) && data[key] >= 0);
+        const activityValid = Array.isArray(data?.recent_activity) && data.recent_activity.every(item =>
+          item && ['student', 'topic', 'mentor', 'status', 'created_at'].every(key => typeof item[key] === 'string'));
+        if (!response.ok || data?.ok !== true || !countsValid || !activityValid) {
+          throw new Error('invalid_dashboard_response');
+        }
+
+        Object.entries(dashboardFields).forEach(([elementId, key]) => {
+          document.getElementById(elementId).textContent = data[key];
+        });
+        document.getElementById('pendingBadge').textContent = `${data.pending_verifications} pending`;
+        document.getElementById('reportsBadge').textContent = `${data.open_reports} open`;
+        document.getElementById('pendingCard').classList.toggle('urgent', data.pending_verifications > 0);
+        document.getElementById('reportsCard').classList.toggle('urgent', data.open_reports > 0);
+        activityList.replaceChildren();
+        if (!data.recent_activity.length) {
+          const empty = document.createElement('p');
+          empty.className = 'stat-sub';
+          empty.textContent = 'No booking activity yet.';
+          activityList.appendChild(empty);
+        } else data.recent_activity.forEach(item => {
+          const row = document.createElement('div');
+          row.className = 'activity-row';
+          const summary = document.createElement('strong');
+          summary.textContent = `${item.student} requested ${item.topic} with ${item.mentor}`;
+          const meta = document.createElement('span');
+          meta.textContent = `${item.status} - ${item.created_at}`;
+          row.append(summary, meta);
+          activityList.appendChild(row);
+        });
+        dashboardLoaded = true;
+        dashboardStatus.textContent = 'Dashboard information is up to date.';
+      } catch (_) {
+        dashboardStatus.textContent = dashboardLoaded
+          ? 'Could not refresh dashboard information. Showing the last successful results.'
+          : 'Dashboard information could not be loaded. Please retry.';
+        if (!dashboardLoaded) activityList.textContent = 'Recent activity could not be loaded.';
+        retryDashboard.hidden = false;
+      } finally {
+        dashboardLoading = false;
+        retryDashboard.disabled = false;
+        activityList.setAttribute('aria-busy', 'false');
+      }
+    }
+
+    retryDashboard.addEventListener('click', loadDashboard);
+    loadDashboard();
   </script>
 </body>
 </html>

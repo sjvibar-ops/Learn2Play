@@ -77,6 +77,34 @@ def test_anonymous_user_cannot_access_dashboard_or_schedule(app):
     assert client.get("/api/me").status_code == 401
 
 
+def test_admin_dashboard_links_to_operational_queues_and_user_pages(app):
+    with app.app_context():
+        admin = User(display_name="Admin", email="dashboard-admin@example.test", is_admin=True)
+        student = User(display_name="Student", email="dashboard-student@example.test")
+        admin.set_password("StrongPassword1")
+        student.set_password("StrongPassword1")
+        db.session.add_all([admin, student])
+        db.session.commit()
+        admin_id, student_id = admin.id, student.id
+
+    def signed_in(user_id):
+        client = app.test_client()
+        with client.session_transaction() as session:
+            session["_user_id"] = str(user_id)
+            session["_fresh"] = True
+        return client
+
+    admin_page = signed_in(admin_id).get("/admin/dashboard")
+    assert admin_page.status_code == 200
+    for path in ("/admin/payments", "/admin/payments/finance", "/admin/attendance"):
+        assert f'href="{path}"'.encode() in admin_page.data
+    assert b'id="dashboardStatus"' in admin_page.data
+    assert b'id="retryDashboard"' in admin_page.data
+
+    student_page = signed_in(student_id).get("/dashboard")
+    assert student_page.status_code == 200
+
+
 def test_student_can_book_an_offered_track_and_educator_can_accept(app):
     day = date.today() + timedelta(days=2)
     with app.app_context():
@@ -169,6 +197,7 @@ def test_booking_timezone_javascript():
 
 
 def test_in_progress_confirmed_booking_is_joinable_by_participants(app, monkeypatch):
+    app.config.update(JAAS_APP_ID="fixture-app", JAAS_API_KEY_ID="fixture-key", JAAS_PRIVATE_KEY="fixture-only")
     start = datetime(2026, 11, 15, 16)
     monkeypatch.setattr("routes.utcnow", lambda: start + timedelta(seconds=1))
     with app.app_context():

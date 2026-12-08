@@ -118,7 +118,8 @@ class DevelopmentPreflightTests(unittest.TestCase):
     def test_catalog_inventory_matches_reviewed_head(self):
         self.assertEqual(catalog.migration_graph()[0], diagnostic.EXPECTED_HEAD)
         tables, _, _ = catalog.local_schema()
-        self.assertEqual(len(tables), 21)
+        self.assertEqual(len(tables), 24)
+        self.assertIn("social_accounts", tables)
 
     def test_readable_bucket_inventory_reports_missing_required_bucket(self):
         connection = Mock()

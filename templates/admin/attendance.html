@@ -35,6 +35,7 @@
     <div class="attendance-cases">
       {% for a in rows %}
         <article class="payment-card attendance-case">
+          {% if a.payment %}<p>Payment: {{ a.payment.status }} ? <a href="{{ url_for('payments.admin_payments', payment_id=a.payment.id, status='ALL') }}">Open payment review</a></p>{% elif a.payment_required %}<p>Required payment has no record.</p>{% else %}<p>No payment required.</p>{% endif %}
           <header class="attendance-case-heading">
             <div>
               <span class="payment-kicker">BOOKING #{{ a.id }} · {{ a.status|title }}</span>

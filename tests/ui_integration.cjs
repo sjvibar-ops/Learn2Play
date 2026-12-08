@@ -89,11 +89,12 @@ async function checkDirectory() {
   runInNewContext(source("script.js"), {
     document: {
       body: { dataset: {} },
+      addEventListener() {},
       getElementById: id => elements[id] || null,
       querySelector: () => null,
       querySelectorAll: selector => selector === "[data-cat]" ? [all, academic] : [],
     },
-    window: { location: { search: "?view=browse" } },
+    window: { location: { search: "?view=browse" }, addEventListener() {}, setInterval() {} },
     URLSearchParams,
     fetch: async url => {
       assert.equal(url, "/api/tutors");

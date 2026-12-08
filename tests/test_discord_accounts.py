@@ -62,8 +62,12 @@ def test_link_conflict_membership_and_unlink(linked_app, monkeypatch):
     first, second = signed_in(linked_app, 1), signed_in(linked_app, 2)
     state = start(first)
     assert finish(first, state).status_code == 302
-    assert finish(first, state).status_code == 400
-    assert finish(second, start(second)).status_code == 409
+    replay = finish(first, state)
+    assert replay.status_code == 302
+    assert "discord_link=failed" in replay.location
+    conflict = finish(second, start(second))
+    assert conflict.status_code == 302
+    assert "discord_link=conflict" in conflict.location
     assert first.get("/api/me/discord/guild-status").json["is_member"] is False
     with linked_app.app_context():
         assert db.session.get(DiscordAccount, 1).discord_id == IDENTITY
@@ -74,15 +78,21 @@ def test_link_conflict_membership_and_unlink(linked_app, monkeypatch):
 
 def test_invalid_expired_and_denied_callback(linked_app):
     client = signed_in(linked_app, 1)
-    assert finish(client, "bad").status_code == 400
+    invalid = finish(client, "bad")
+    assert invalid.status_code == 302
+    assert "discord_link=failed" in invalid.location
     state = start(client)
     with client.session_transaction() as session:
         session[discord_oauth.SESSION_KEY] = {
             **session[discord_oauth.SESSION_KEY], "expires_at": 0,
         }
-    assert finish(client, state).status_code == 400
+    expired = finish(client, state)
+    assert expired.status_code == 302
+    assert "discord_link=failed" in expired.location
     state = start(client)
-    assert client.get("/api/me/discord/callback", query_string={"state": state, "error": "access_denied"}).status_code == 400
+    response = client.get("/api/me/discord/callback", query_string={"state": state, "error": "access_denied"})
+    assert response.status_code == 302
+    assert "discord_link=cancelled" in response.location
 
 
 def test_authentication_feature_flag_and_redacted_errors(linked_app, monkeypatch, caplog):
@@ -94,8 +104,45 @@ def test_authentication_feature_flag_and_redacted_errors(linked_app, monkeypatch
 
     monkeypatch.setattr(discord_oauth, "fetch_identity", failed_exchange)
     response = finish(client, start(client))
-    assert response.status_code == 503
+    assert response.status_code == 302
+    assert "discord_link=unavailable" in response.location
     assert "mock-sensitive-response" not in response.get_data(as_text=True) + caplog.text
     assert response.headers["Referrer-Policy"] == "no-referrer"
     linked_app.config["DISCORD_LINKING_ENABLED"] = False
     assert client.post("/api/me/discord/connect").status_code == 404
+
+
+def test_settings_exposes_discord_link_state(linked_app):
+    client=signed_in(linked_app,1);page=client.get("/settings#roles");assert page.status_code==200;html=page.get_data(as_text=True)
+    assert 'id="discordAccountPanel"' in html and 'id="discordAccountStatus"' in html and 'id="discordGuildCheck"' in html
+    assert client.get("/api/me/discord").json=={"ok":True,"linked":False}
+
+
+def test_discord_server_invite_url_validation():
+    from config import validate_discord_server_invite_url
+
+    assert validate_discord_server_invite_url("https://discord.gg/learn2play-test") == "https://discord.gg/learn2play-test"
+    assert validate_discord_server_invite_url("https://discord.com/invite/learn2play-test") == "https://discord.com/invite/learn2play-test"
+    for invalid in (
+        None, "", "http://discord.gg/invite", "https://example.com/invite",
+        "https://discord.gg/", "https://discord.com/learn2play-test",
+        "https://user@discord.gg/invite", "https://discord.gg/invite?next=https://example.com",
+    ):
+        assert validate_discord_server_invite_url(invalid) is None
+
+
+def test_settings_discord_community_invite_is_opt_in(linked_app):
+    client = signed_in(linked_app, 1)
+    linked_app.config["DISCORD_SERVER_INVITE_URL"] = "https://discord.gg/learn2play-test"
+    page = client.get("/settings")
+    assert page.status_code == 200
+    html = page.get_data(as_text=True)
+    assert 'id="discordCommunity"' in html
+    assert 'href="https://discord.gg/learn2play-test" target="_blank" rel="noopener noreferrer"' in html
+
+    linked_app.config["DISCORD_SERVER_INVITE_URL"] = None
+    page = client.get("/settings")
+    assert page.status_code == 200
+    html = page.get_data(as_text=True)
+    assert "The community invite link is not configured right now." in html
+    assert 'id="discordCommunity"' in html

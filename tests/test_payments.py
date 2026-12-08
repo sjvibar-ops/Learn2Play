@@ -4,9 +4,11 @@ from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
+from PIL import Image
+
 from __init__ import create_app
 from extensions import db
-from models import Appointment, User, Payment, MentorAvailability, utcnow
+from models import Appointment, User, Payment, MentorAvailability, LedgerTransaction, PaymentEvent, utcnow
 from payments import new_payment, MAX_RECEIPT_BYTES
 
 PNG = bytes.fromhex('89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da6364f80f00010501012718e3660000000049454e44ae426082')
@@ -15,7 +17,9 @@ PNG = bytes.fromhex('89504e470d0a1a0a0000000d4948445200000001000000010804000000b
 class PaymentTests(unittest.TestCase):
     def setUp(self):
         self.app = create_app(dict(TESTING=True, WTF_CSRF_ENABLED=False, SQLALCHEMY_DATABASE_URI='sqlite://', SQLALCHEMY_ENGINE_OPTIONS={},
-                                   PAYMENT_LEDGER_APPROVAL_ENABLED=True))
+                                   PAYMENT_LEDGER_APPROVAL_ENABLED=True,
+                                   JAAS_APP_ID="fixture-app", JAAS_API_KEY_ID="fixture-key",
+                                   JAAS_PRIVATE_KEY="fixture-only"))
         self.context = self.app.app_context()
         self.context.push()
         db.create_all()
@@ -25,7 +29,7 @@ class PaymentTests(unittest.TestCase):
         self.admin = User(display_name='Admin', email='admin@test.local', password_hash='test', is_admin=True)
         db.session.add_all([self.student, self.other, self.provider, self.admin])
         db.session.flush()
-        self.booking = Appointment(provider_id=self.provider.id, student_id=self.student.id, topic='Math', start_time=utcnow()+timedelta(days=2), status='pending', price=Decimal('123.45'), payment_required=True)
+        self.booking = Appointment(provider_id=self.provider.id, student_id=self.student.id, topic='Math', start_time=utcnow()+timedelta(days=2), status='accepted', price=Decimal('123.45'), payment_required=True)
         db.session.add(self.booking)
         db.session.flush()
         self.payment = new_payment(self.booking)
@@ -114,7 +118,7 @@ class PaymentTests(unittest.TestCase):
         self.assertEqual(self.payment.status, 'VERIFIED')
         self.assertEqual(self.payment.reviewed_by, self.admin.id)
         self.assertIsNotNone(self.payment.reviewed_at)
-        self.assertEqual(self.booking.status, 'pending')
+        self.assertEqual(self.booking.status, 'accepted')
         self.assertTrue(self.booking.payment_satisfied)
         reviewed = self.payment.reviewed_at
         self.assertEqual(self.review().status_code, 409)
@@ -137,6 +141,22 @@ class PaymentTests(unittest.TestCase):
         self.assertEqual(self.payment.status, 'SUBMITTED')
         self.storage.remove.assert_not_called()  # Retain receipts referenced by audit history.
 
+    def test_review_requires_valid_receipt_revision_for_both_decisions(self):
+        self.assertEqual(self.upload().status_code, 200)
+        self.login(self.admin)
+        for action in ("approve", "reject"):
+            for revision in ({}, {"expected_revision": None}, {"expected_revision": True},
+                             {"expected_revision": "1"}, {"expected_revision": -1},
+                             {"expected_revision": 2**31}):
+                with self.subTest(action=action, revision=revision):
+                    response = self.client.post(
+                        f"/api/admin/payments/{self.payment.id}/{action}",
+                        json={"confirmed": True, "reason": "Receipt was reviewed", **revision},
+                    )
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn("receipt revision", response.json["message"])
+        self.assertEqual(self.payment.status, "SUBMITTED")
+
     def test_non_admin_verification_denied(self):
         self.upload()
         for user in (self.student, self.other, self.provider):
@@ -147,6 +167,7 @@ class PaymentTests(unittest.TestCase):
         self.assertEqual(self.payment.status, 'SUBMITTED')
 
     def test_join_all_payment_states_and_participant_checks(self):
+        self.booking.start_time = utcnow()
         self.booking.status = 'accepted'
         self.booking.meeting_room = 'l2-test-payment'
         for status in ('PENDING', 'SUBMITTED', 'REJECTED', 'VERIFIED'):
@@ -164,12 +185,199 @@ class PaymentTests(unittest.TestCase):
         self.assertEqual(self.client.get(f'/sessions/{self.booking.id}/meeting').status_code, 404)
 
     def test_provider_acceptance_unchanged(self):
+        self.booking.status = 'pending'
+        db.session.commit()
+        page = self.client.get(f'/payments/bookings/{self.booking.id}')
+        self.assertNotIn(b'QR payment instructions', page.data)
+        self.assertEqual(self.upload().status_code, 409)
+        self.storage.upload.assert_not_called()
         self.login(self.provider)
         response = self.client.post(f'/api/bookings/{self.booking.id}/accept')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.booking.status, 'accepted')
         self.assertTrue(self.booking.meeting_room)
         self.assertFalse(self.booking.payment_satisfied)
+        self.login(self.student)
+        self.assertEqual(self.upload().status_code, 200)
+
+    def configure_qr(self):
+        self.app.config.update(PAYMENT_DEMO=False, PAYMENT_QR_BUCKET='test-payment-assets',
+                               PAYMENT_QR_OBJECT='test-qr.jpg')
+        detail_url = f'/payments/bookings/{self.booking.id}'
+        return detail_url, f'{detail_url}/qr'
+
+    def test_qr_eligible_owner_gets_private_jpeg_without_payment_changes(self):
+        _, qr_url = self.configure_qr()
+        image = io.BytesIO()
+        Image.new('RGB', (2, 2)).save(image, format='JPEG')
+        content = image.getvalue()
+        with patch('payments.create_client') as create_client:
+            storage = create_client.return_value.storage
+            storage.get_bucket.return_value = {'public': False}
+            download = storage.from_.return_value.download
+            download.return_value = content
+            for booking_status, payment_status in (
+                ('accepted', 'PENDING'), ('accepted', 'REJECTED'),
+                ('scheduled', 'PENDING'), ('scheduled', 'REJECTED'),
+            ):
+                with self.subTest(booking_status=booking_status, payment_status=payment_status):
+                    self.booking.status = booking_status
+                    self.payment.status = payment_status
+                    db.session.commit()
+                    response = self.client.get(qr_url)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.data, content)
+                    self.assertEqual(response.mimetype, 'image/jpeg')
+                    self.assertTrue(response.cache_control.private)
+                    self.assertTrue(response.cache_control.no_store)
+                    self.assertEqual(response.headers['X-Content-Type-Options'], 'nosniff')
+                    db.session.refresh(self.payment)
+                    self.assertEqual(self.payment.status, payment_status)
+                    self.assertEqual(self.payment.submission_revision, 0)
+                    self.assertIsNone(self.payment.receipt_path)
+            self.assertEqual(storage.get_bucket.call_count, 4)
+            storage.get_bucket.assert_called_with('test-payment-assets')
+            storage.from_.assert_called_with('test-payment-assets')
+            download.assert_called_with('test-qr.jpg')
+        self.assertEqual(PaymentEvent.query.count(), 0)
+        self.assertEqual(LedgerTransaction.query.count(), 0)
+
+    def test_qr_eligible_owner_gets_native_png(self):
+        detail_url, qr_url = self.configure_qr()
+        self.app.config["PAYMENT_QR_OBJECT"] = "test-qr.PNG"
+        content = self.image_bytes("PNG")
+        with patch("payments.create_client") as create_client:
+            storage = create_client.return_value.storage
+            storage.get_bucket.return_value = {"public": False}
+            download = storage.from_.return_value.download
+            download.return_value = content
+            self.assertIn(qr_url.encode(), self.client.get(detail_url).data)
+            response = self.client.get(qr_url)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.data, content)
+            self.assertEqual(response.mimetype, "image/png")
+            self.assertTrue(response.cache_control.private and response.cache_control.no_store)
+            self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+            download.assert_called_once_with("test-qr.PNG")
+            download.return_value = self.image_bytes("JPEG")
+            self.assertEqual(self.client.get(qr_url).status_code, 503)
+            self.login(self.other)
+            self.assertEqual(self.client.get(qr_url).status_code, 404)
+            self.assertEqual(download.call_count, 2)
+
+    def test_qr_denies_unowned_and_ineligible_requests_before_storage(self):
+        detail_url, qr_url = self.configure_qr()
+        with patch('payments.create_client') as create_client:
+            response = self.app.test_client().get(qr_url)
+            self.assertEqual(response.status_code, 302)
+            self.assertIn('/auth', response.location)
+            self.login(self.other)
+            self.assertEqual(self.client.get(qr_url).status_code, 404)
+            self.login(self.student)
+            for booking_status, payment_status in (
+                ('pending', 'PENDING'), ('cancelled', 'PENDING'),
+                ('accepted', 'SUBMITTED'), ('accepted', 'VERIFIED'),
+            ):
+                with self.subTest(booking_status=booking_status, payment_status=payment_status):
+                    self.booking.status = booking_status
+                    self.payment.status = payment_status
+                    db.session.commit()
+                    self.assertEqual(self.client.get(qr_url).status_code, 404)
+                    self.assertNotIn(qr_url.encode(), self.client.get(detail_url).data)
+            create_client.assert_not_called()
+
+    def test_qr_rechecks_eligibility_after_storage_download(self):
+        _, qr_url = self.configure_qr()
+        image = io.BytesIO()
+        Image.new('RGB', (2, 2)).save(image, format='JPEG')
+        content = image.getvalue()
+        for booking_status, payment_status in (('cancelled', 'PENDING'), ('accepted', 'SUBMITTED')):
+            with self.subTest(booking_status=booking_status, payment_status=payment_status):
+                self.booking.status = 'accepted'
+                self.payment.status = 'PENDING'
+                db.session.commit()
+
+                def download(_key):
+                    self.assertFalse(db.session().in_transaction())
+                    self.booking.status = booking_status
+                    self.payment.status = payment_status
+                    db.session.commit()
+                    return content
+
+                with patch('payments.private_payment_bucket') as bucket:
+                    bucket.return_value.download.side_effect = download
+                    response = self.client.get(qr_url)
+                    self.assertEqual(response.status_code, 404)
+                    self.assertNotEqual(response.data, content)
+                    bucket.return_value.download.assert_called_once_with('test-qr.jpg')
+                db.session.refresh(self.payment)
+                db.session.refresh(self.booking)
+                self.assertEqual(self.booking.status, booking_status)
+                self.assertEqual(self.payment.status, payment_status)
+                self.assertEqual(self.payment.submission_revision, 0)
+                self.assertIsNone(self.payment.receipt_path)
+                self.assertEqual(PaymentEvent.query.count(), 0)
+                self.assertEqual(LedgerTransaction.query.count(), 0)
+
+    def test_qr_demo_and_invalid_configuration_have_no_image_or_storage_access(self):
+        detail_url, qr_url = self.configure_qr()
+        self.app.config.update(PAYMENT_INSTRUCTIONS='Pay using the configured QR')
+        with patch('payments.create_client') as create_client:
+            for settings in (
+                {'PAYMENT_DEMO': True, 'PAYMENT_QR_BUCKET': 'test-payment-assets', 'PAYMENT_QR_OBJECT': 'test-qr.jpg'},
+                {'PAYMENT_DEMO': False, 'PAYMENT_QR_BUCKET': '', 'PAYMENT_QR_OBJECT': 'test-qr.jpg'},
+                {'PAYMENT_DEMO': False, 'PAYMENT_QR_BUCKET': 'test-payment-assets', 'PAYMENT_QR_OBJECT': ''},
+                {'PAYMENT_DEMO': False, 'PAYMENT_QR_BUCKET': 'test-payment-assets', 'PAYMENT_QR_OBJECT': '../test-qr.jpg'},
+                {'PAYMENT_DEMO': False, 'PAYMENT_QR_BUCKET': self.app.config['PAYMENT_RECEIPTS_BUCKET'],
+                 'PAYMENT_QR_OBJECT': 'test-qr.jpg'},
+            ):
+                with self.subTest(settings=settings):
+                    self.app.config.update(settings)
+                    self.assertEqual(self.client.get(qr_url).status_code, 404)
+                    page = self.client.get(detail_url)
+                    self.assertEqual(page.status_code, 200)
+                    self.assertIn(b'Payment QR unavailable', page.data)
+                    self.assertIn(b'id="paymentSubmission"', page.data)
+                    self.assertNotIn(qr_url.encode(), page.data)
+                    self.assertNotIn(b'Pay using the configured QR', page.data)
+                    if settings['PAYMENT_DEMO']:
+                        self.assertIn(b'Do not send money. Upload synthetic proof only.', page.data)
+            create_client.assert_not_called()
+
+    def test_qr_rejects_public_bucket_and_unavailable_or_invalid_image(self):
+        detail_url, qr_url = self.configure_qr()
+        page = self.client.get(detail_url)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b'id="paymentQrImage" hidden', page.data)
+        self.assertIn(b'id="paymentQrInstructions" hidden', page.data)
+        self.assertIn(b'Payment QR unavailable', page.data)
+        with patch('payments.create_client') as create_client:
+            storage = create_client.return_value.storage
+            storage.get_bucket.return_value = {'public': True}
+            response = self.client.get(qr_url)
+            self.assertEqual(response.status_code, 503)
+            storage.from_.assert_not_called()
+            storage.get_bucket.return_value = {'public': False}
+            download = storage.from_.return_value.download
+            download.side_effect = [RuntimeError('private object missing'), PNG, b'invalid image data', None]
+            for _ in range(4):
+                response = self.client.get(qr_url)
+                self.assertEqual(response.status_code, 503)
+                self.assertIn(b'Payment QR is temporarily unavailable', response.data)
+                self.assertNotIn(b'private object missing', response.data)
+                self.assertNotIn(b'test-qr.jpg', response.data)
+
+    def test_demo_qr_suppression_preserves_synthetic_proof_submission(self):
+        detail_url, qr_url = self.configure_qr()
+        self.app.config["PAYMENT_DEMO"] = True
+        with patch("payments.create_client") as create_client:
+            self.assertEqual(self.client.get(qr_url).status_code, 404)
+            self.assertIn(b'id="paymentSubmission"', self.client.get(detail_url).data)
+            self.assertEqual(self.upload().status_code, 200)
+            create_client.assert_not_called()
+        self.storage.upload.assert_called_once()
+        self.assertEqual(self.payment.status, "SUBMITTED")
+        self.assertEqual(PaymentEvent.query.one().revision, 1)
 
     def test_receipt_private_access(self):
         self.upload()
@@ -182,6 +390,30 @@ class PaymentTests(unittest.TestCase):
             self.assertIn('attachment', response.headers['Content-Disposition'])
         self.login(self.provider)
         self.assertEqual(self.client.get(f'/payments/{self.payment.id}/receipt').status_code, 404)
+
+    def test_payment_page_connects_session_status_without_unlocking_pending_proof(self):
+        self.login(self.student)
+        url = f"/payments/bookings/{self.booking.id}"
+        self.booking.status = "pending"
+        db.session.commit()
+        page = self.client.get(url).data
+        self.assertIn(b'href="/sessions">My Sessions', page)
+        self.assertIn(b"Wait for the provider to accept", page)
+        self.assertNotIn(b'id="paymentSubmission"', page)
+        self.assertEqual(self.upload().status_code, 409)
+        self.booking.status = "accepted"
+        db.session.commit()
+        self.assertIn(b'id="paymentSubmission"', self.client.get(url).data)
+        self.assertEqual(self.upload().status_code, 200)
+        self.assertIn(b"awaiting manual review", self.client.get(url).data)
+        self.assertEqual(self.review().status_code, 200)
+        self.login(self.student)
+        self.assertIn(b"Open My Sessions to check when you can join", self.client.get(url).data)
+        self.login(self.provider)
+        booking = self.client.get("/api/bookings").json["bookings"][0]
+        self.assertTrue(booking["payment_required"] and booking["payment_satisfied"])
+        self.assertIsNone(booking["payment_status"])
+        self.assertIsNone(booking["payment_reference"])
 
     def test_booking_creation_snapshots_rate(self):
         day = (utcnow()+timedelta(days=5)).date()
@@ -257,7 +489,18 @@ class PaymentTests(unittest.TestCase):
         self.assertEqual(self.upload().status_code, 400)
         self.assertEqual(self.review().status_code, 400)
 
+    def test_csrf_required_for_both_admin_decisions_on_submitted_receipt(self):
+        self.assertEqual(self.upload().status_code, 200)
+        self.app.config["WTF_CSRF_ENABLED"] = True
+        for action in ("approve", "reject"):
+            with self.subTest(action=action):
+                response = self.review(action, reason="Receipt was reviewed")
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("Reload the page", response.json["message"])
+        self.assertEqual(self.payment.status, "SUBMITTED")
+
     def test_legacy_booking_remains_eligible(self):
+        self.booking.start_time = utcnow()
         self.booking.payment_required = False
         self.booking.status = 'accepted'
         self.booking.meeting_room = 'legacy'

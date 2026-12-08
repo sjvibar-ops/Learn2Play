@@ -27,29 +27,12 @@
     {% if payment.receipt_path %}<a class="payment-secondary-link" href="{{ url_for('payments.receipt',payment_id=payment.id) }}">Download your receipt ↗</a>{% endif %}
   </section>
 
-  <section class="payment-card payment-instructions-card" aria-labelledby="paymentInstructionsTitle">
-    <div class="payment-card-heading"><div><span class="payment-card-icon purple">₱</span><div><span class="payment-kicker">HOW TO PAY</span><h2 id="paymentInstructionsTitle">QR payment instructions</h2></div></div></div>
-    {% if config.PAYMENT_DEMO %}<p class="payment-notice"><strong>DEMO / TEST ONLY</strong><span>Do not send real funds. No merchant account is connected.</span></p>{% endif %}
-    <div class="payment-qr-stage">
-      {% if config.PAYMENT_QR_URL %}<img class="payment-qr" src="{{ config.PAYMENT_QR_URL }}" alt="Configured Learn2Play payment QR code">{% else %}<div class="payment-placeholder" role="img" aria-label="No scannable payment QR configured"><span>▦</span><strong>QR code not configured</strong><small>This demo has no scannable payment QR.</small></div>{% endif %}
-    </div>
-    <p class="payment-instructions-copy">{{ config.PAYMENT_INSTRUCTIONS }}</p>
-    <p class="payment-caution">Use reference <strong>{{ payment.reference }}</strong> where supported. A receipt does not confirm receipt of funds; an administrator must independently verify the transaction.</p>
-  </section>
-</div>
-
-{% if payment.status in ['PENDING','REJECTED'] and a.status in active %}
-<form method="post" class="payment-card payment-submit-card" id="paymentSubmission" action="{{ url_for('payments.submit', booking_id=a.id) }}" enctype="multipart/form-data">
-  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-  <div class="payment-card-heading"><div><span class="payment-card-icon mint">↑</span><div><span class="payment-kicker">PAYMENT PROOF</span><h2>{{ 'Resubmit payment proof' if payment.status == 'REJECTED' else 'Submit payment proof' }}</h2></div></div></div>
-  <div class="payment-form-grid">
-    <label>Payment method<select name="method" required>{% for method in methods %}<option>{{ method }}</option>{% endfor %}</select></label>
-    <label>Transaction reference<input name="transaction_reference" minlength="4" maxlength="120" required></label>
-    <label class="payment-file-field">Receipt image <small>PNG or JPEG · maximum 5 MB</small><input type="file" name="receipt" accept="image/png,image/jpeg" required><small class="payment-field-help">Static images only, up to 8192 pixels per side and 16 million pixels total.</small></label>
-  </div>
-  <button class="payment-primary-button" type="submit">Submit for manual review <span aria-hidden="true">→</span></button>
-</form>
-{% elif payment.status == 'SUBMITTED' %}<p class="payment-notice payment-submitted-notice"><strong>Proof submitted</strong><span>Your proof is awaiting manual review. Payment is not yet verified, and duplicate submissions are disabled.</span></p>{% endif %}
-
+  {% if can_submit %}
+<section class="payment-card payment-instructions-card" aria-labelledby="paymentInstructionsTitle"><div class="payment-card-heading"><div><span class="payment-card-icon purple">?</span><div><span class="payment-kicker">HOW TO PAY</span><h2 id="paymentInstructionsTitle">QR payment instructions</h2></div></div></div>
+{% if config.PAYMENT_DEMO %}<p class="payment-notice"><strong>DEMO / TEST ONLY</strong><span>Do not send money. Upload synthetic proof only.</span></p><div class="payment-qr-stage"><div class="payment-placeholder"><strong>Payment QR unavailable while payment demo is enabled.</strong></div></div>
+{% elif qr_configured %}<div class="payment-qr-stage"><div id="paymentQrImage" hidden><img id="paymentQr" class="payment-qr" src="{{ url_for('payments.student_payment_qr', booking_id=a.id) }}" alt="Configured Learn2Play payment QR code"></div><div id="paymentQrUnavailable" class="payment-placeholder" aria-live="polite"><strong>Payment QR unavailable</strong><small>Wait until the QR loads before sending money.</small></div></div><div id="paymentQrInstructions" hidden><p class="payment-instructions-copy">{{ config.PAYMENT_INSTRUCTIONS }}</p><p class="payment-caution">Use reference <strong>{{ payment.reference }}</strong> where supported. A receipt does not confirm receipt of funds; an administrator must independently verify the transaction.</p></div>
+{% else %}<div class="payment-qr-stage"><div class="payment-placeholder" role="status"><strong>Payment QR unavailable.</strong><small>Do not send money until the private QR and instructions are configured.</small></div></div>{% endif %}</section>
+<form method="post" class="payment-card payment-submit-card" id="paymentSubmission" action="{{ url_for('payments.submit', booking_id=a.id) }}" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><div class="payment-card-heading"><div><span class="payment-card-icon mint">?</span><div><span class="payment-kicker">PAYMENT PROOF</span><h2>{{ 'Resubmit payment proof' if payment.status == 'REJECTED' else 'Submit payment proof' }}</h2></div></div></div><div class="payment-form-grid"><label>Payment method<select name="method" required>{% for method in methods %}<option>{{ method }}</option>{% endfor %}</select></label><label>Transaction reference<input name="transaction_reference" minlength="4" maxlength="120" required></label><label class="payment-file-field">Receipt image <small>PNG or JPEG ? maximum 5 MB</small><input type="file" name="receipt" accept="image/png,image/jpeg" required><small class="payment-field-help">Static images only, up to 8192 pixels per side and 16 million pixels total.</small></label></div><button class="payment-primary-button" type="submit">Submit for manual review <span aria-hidden="true">?</span></button></form>
+{% elif payment.status == 'SUBMITTED' %}<p class="payment-notice payment-submitted-notice"><strong>Proof submitted</strong><span>Your proof is awaiting manual review. Payment is not yet verified, and duplicate submissions are disabled.</span></p>{% elif a.status == 'pending' %}<p class="payment-notice">Wait for the provider to accept your booking before paying.</p>{% elif a.status in ('cancelled','rejected') %}<p class="payment-notice">This booking has ended. Check the reconciliation status below for any recorded payment outcome.</p>{% elif payment.status == 'VERIFIED' and a.status in ('accepted','scheduled') %}<p class="payment-notice">Payment verified. <a href="{{ url_for('main.sessions') }}">Open My Sessions to check when you can join</a>.</p>{% endif %}
 {% set reconciliation_payment = payment %}{% include 'payments/_reconciliation.html' %}{% set audit_payment = payment %}{% include 'payments/_audit.html' %}
 {% endblock %}

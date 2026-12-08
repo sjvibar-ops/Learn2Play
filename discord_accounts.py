@@ -50,39 +50,24 @@ def connect():
 @discord.get("/callback")
 @login_required
 def callback():
-    record = session.pop(oauth.SESSION_KEY, None)
-    code = request.args.get("code", "")
-    if (
-        not record or record["user_id"] != current_user.id or record["expires_at"] <= time.time()
-        or not oauth.state_matches(record["state"], request.args.get("state"))
-        or request.args.get("error") or not 0 < len(code) <= oauth.MAX_CODE_LENGTH
-        or len(request.args.getlist("code")) != 1 or len(request.args.getlist("state")) != 1
-    ):
-        return jsonify(ok=False, message="Discord authorization expired, was denied, or was invalid."), 400
-    user_id = current_user.id
-    db.session.rollback()
-    try:
-        settings = oauth.get_oauth_settings(current_app.config)
-        identity = oauth.fetch_identity(settings, code)
-        discord_id = oauth.validate_identity(identity)
-    except (oauth.DiscordConfigurationError, oauth.DiscordOAuthError):
-        return jsonify(ok=False, message="Discord authorization could not be completed."), 503
-    user = db.session.get(User, user_id, populate_existing=True, with_for_update=True)
-    if user is None or not user.is_active:
-        return jsonify(ok=False, message="This Learn2Play account is unavailable."), 403
-    account = db.session.get(DiscordAccount, user_id)
+    record=session.pop(oauth.SESSION_KEY,None);states=request.args.getlist("state");errors=request.args.getlist("error");codes=request.args.getlist("code")
+    valid=isinstance(record,dict) and record.get("user_id")==current_user.id and type(record.get("expires_at")) is int and record["expires_at"]>int(time.time()) and len(states)==1 and oauth.state_matches(record.get("state"),states[0]) and len(errors)<=1
+    if not valid:return redirect(url_for("main.settings",discord_link="failed",_anchor="roles"))
+    if errors:return redirect(url_for("main.settings",discord_link="cancelled" if errors[0]=="access_denied" else "failed",_anchor="roles"))
+    if len(codes)!=1 or not isinstance(codes[0],str) or not 0<len(codes[0])<=oauth.MAX_CODE_LENGTH:return redirect(url_for("main.settings",discord_link="failed",_anchor="roles"))
+    uid=current_user.id;db.session.rollback()
+    try:cfg=oauth.get_oauth_settings(current_app.config);identity=oauth.fetch_identity(cfg,codes[0]);did=oauth.validate_identity(identity)
+    except (oauth.DiscordConfigurationError,oauth.DiscordOAuthError):return redirect(url_for("main.settings",discord_link="unavailable",_anchor="roles"))
+    user=db.session.get(User,uid,populate_existing=True,with_for_update=True)
+    if user is None or not user.is_active:return redirect(url_for("main.settings",discord_link="failed",_anchor="roles"))
+    account=db.session.get(DiscordAccount,uid)
     if account is not None:
-        if account.discord_id != discord_id:
-            return jsonify(ok=False, message="Disconnect the current Discord account before linking another."), 409
+        if account.discord_id!=did:return redirect(url_for("main.settings",discord_link="conflict",_anchor="roles"))
     else:
-        db.session.add(DiscordAccount(user_id=user_id, discord_id=discord_id))
-        try:
-            db.session.commit()
-        except IntegrityError:
-            db.session.rollback()
-            return jsonify(ok=False, message="This Discord identity or Learn2Play account is already linked."), 409
-    return redirect(url_for("main.settings", _anchor="roles"))
-
+        db.session.add(DiscordAccount(user_id=uid,discord_id=did))
+        try:db.session.commit()
+        except IntegrityError:db.session.rollback();return redirect(url_for("main.settings",discord_link="conflict",_anchor="roles"))
+    return redirect(url_for("main.settings",discord_link="linked",_anchor="roles"))
 
 @discord.get("")
 @login_required

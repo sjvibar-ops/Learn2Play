@@ -258,3 +258,7 @@
   .attendance-resolution-actions { display: grid; }
   .attendance-resolution-actions button { width: 100%; }
 }
+
+.finance-controls{border:0;margin:0;padding:0;min-inline-size:0}
+
+.finance-controls:disabled button{cursor:not-allowed;opacity:.65}

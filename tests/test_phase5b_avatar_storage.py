@@ -216,7 +216,7 @@ class Phase5BAvatarStorageTests(unittest.TestCase):
         """Test storage failure preserves original avatar and returns 503."""
         mock_bucket = MagicMock()
         mock_avatars_bucket.return_value = mock_bucket
-        mock_bucket.upload.side_effect = RuntimeError("Storage service down")
+        mock_bucket.upload.side_effect = RuntimeError("Storage service down: synthetic private request details")
 
         original_pic = "/static/uploads/avatars/user_1_original.jpg"
         self.user.profile_picture = original_pic
@@ -228,14 +228,18 @@ class Phase5BAvatarStorageTests(unittest.TestCase):
             sess["_fresh"] = True
 
         valid_png = (io.BytesIO(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRpngdata"), "photo.png")
-        res = client.post(
-            "/api/profile/avatar",
-            data={"avatar": valid_png},
-            content_type="multipart/form-data",
-        )
+        with self.assertLogs(self.app.logger, level="WARNING") as captured:
+            res = client.post(
+                "/api/profile/avatar",
+                data={"avatar": valid_png},
+                content_type="multipart/form-data",
+            )
         self.assertEqual(res.status_code, 503)
         data = res.get_json()
         self.assertFalse(data["ok"])
+        self.assertNotIn(b"synthetic private request details", res.data)
+        self.assertIn("Storage details suppressed", "\n".join(captured.output))
+        self.assertNotIn("synthetic private request details", "\n".join(captured.output))
 
         # Check DB remained unchanged
         refreshed_user = db.session.get(User, self.user.id)

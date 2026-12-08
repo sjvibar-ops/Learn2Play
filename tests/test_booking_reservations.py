@@ -7,7 +7,7 @@ from sqlalchemy import event
 from sqlalchemy.exc import SQLAlchemyError
 
 from extensions import db
-from models import Appointment, MentorAvailability, MentorUnavailableDate, Payment, User, utcnow
+from models import Appointment, MentorAvailability, MentorUnavailableDate, Payment, RescheduleProposal, User, utcnow
 
 
 @pytest.fixture
@@ -159,3 +159,25 @@ def test_invalid_timezone_suffix_and_nonhour_slot_are_rejected(booking_fixture):
     f=booking_fixture
     assert book(f,hour='10:00+08:00').status_code==400
     assert book(f,hour='10:30').status_code==400
+
+def test_reschedule_rejection_is_visible_only_to_requester(booking_fixture):
+    f = booking_fixture
+    previous_start = f.booking.start_time
+    proposal = RescheduleProposal(appointment_id=f.booking.id, requested_by=f.student.id,
+                                  previous_start=previous_start, proposed_start=previous_start + timedelta(hours=1))
+    db.session.add(proposal)
+    db.session.commit()
+    path = "/api/bookings/reschedule-proposals"
+    f.login(f.provider)
+    assert f.client.get(path).json["proposals"][str(f.booking.id)]["id"] == proposal.id
+    decision = f.client.post(f"/api/bookings/{f.booking.id}/reschedule",
+                             json={"action": "reject", "proposal_id": proposal.id})
+    assert decision.status_code == 200
+    assert f.client.get(path).json["rejected"] == {}
+    f.login(f.student)
+    listing = f.client.get(path).json
+    assert listing["proposals"] == {}
+    assert listing["rejected"][str(f.booking.id)]["id"] == proposal.id
+    assert f.booking.start_time == previous_start
+    f.login(f.other)
+    assert f.client.get(path).json["rejected"] == {}

@@ -1,5 +1,7 @@
 import json
-import os
+from pathlib import Path
+import shutil
+import subprocess
 import re
 import unittest
 from unittest.mock import patch
@@ -27,27 +29,85 @@ class Phase4FrontendCommunicationTests(unittest.TestCase):
         db.drop_all()
         self.context.pop()
 
-    def test_vercel_json_exists_and_is_valid(self):
-        """Validate vercel.json structure and proxy rewrite rules."""
-        config_path = os.path.join(os.path.dirname(__file__), "..", "vercel.json")
-        self.assertTrue(os.path.isfile(config_path), "vercel.json must exist in root")
-        with open(config_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+    def test_vercel_config_exports_staging_proxy_rules(self):
+        """Load the repository config locally without calling either provider."""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node is required to import vercel.mjs")
+        root = Path(__file__).resolve().parents[1]
+        result = subprocess.run(
+            [node, "--input-type=module", "-e",
+             "import {config} from './vercel.mjs'; console.log(JSON.stringify(config));"],
+            cwd=root, capture_output=True, text=True, check=True, timeout=15,
+        )
+        data = json.loads(result.stdout)
 
         self.assertEqual(data.get("version"), 2)
         rewrites = data.get("rewrites", [])
         self.assertTrue(len(rewrites) >= 1)
         # Verify catch-all rewrite rule forwards to Render
         catch_all = next((r for r in rewrites if r.get("source") == "/:path*"), None)
-        self.assertIsNotNone(catch_all, "vercel.json must have a /:path* rewrite rule")
+        self.assertIsNotNone(catch_all, "vercel.mjs must export a /:path* rewrite rule")
         self.assertTrue(
             catch_all["destination"].endswith("/:path*"),
             "Destination must forward :path* query and subpaths",
         )
-        self.assertTrue(
-            "onrender.com" in catch_all["destination"],
-            "Destination must point to Render backend",
-        )
+        self.assertEqual(catch_all["destination"], "https://learn2play-staging.onrender.com/:path*")
+
+    def test_help_uses_existing_booking_actions_without_fake_contact_intake(self):
+        user = User(display_name="Help learner", email="help@example.test", password_hash="fixture")
+        db.session.add(user)
+        db.session.commit()
+        for signed_in in (False, True):
+            if signed_in:
+                from flask import g
+                g.pop("_login_user", None)
+                with self.client.session_transaction() as session:
+                    session["_user_id"] = str(user.id)
+                    session["_fresh"] = True
+            response = self.client.get("/help")
+            self.assertEqual(response.status_code, 200)
+            html = response.get_data(as_text=True)
+            self.assertIn("Online support contact is currently unavailable.", html)
+            self.assertIn('href="/sessions"' if signed_in else 'href="/auth"', html)
+            self.assertIn('id="faqAccordion"', html)
+            self.assertNotIn("helpContactForm", html)
+            self.assertNotIn("handleSupportSubmit", html)
+            self.assertNotIn("Your message has been sent", html)
+
+    def test_settings_archive_download_and_unavailable_controls(self):
+        account = User(display_name="Archive learner", email="archive@example.test", password_hash="synthetic private hash")
+        other = User(display_name="Other learner", email="other@example.test", password_hash="other synthetic hash")
+        db.session.add_all([account, other])
+        db.session.commit()
+        self.assertIn(self.client.get("/api/account/export").status_code, (302, 401))
+        from flask import g
+        g.pop("_login_user", None)
+        with self.client.session_transaction() as session:
+            session["_user_id"] = str(account.id)
+            session["_fresh"] = True
+        page = self.client.get("/settings")
+        self.assertEqual(page.status_code, 200)
+        html = page.get_data(as_text=True)
+        self.assertIn('href="/api/account/export">Download account archive', html)
+        self.assertIn("Two-factor authentication is currently unavailable.", html)
+        self.assertIn("Account closure requests are currently unavailable.", html)
+        self.assertIn("Email, SMS, and push delivery are currently unavailable.", html)
+        self.assertNotIn('data-preference="twoFactor"', html)
+        self.assertNotIn('id="deactivateBtn"', html)
+        self.assertNotIn('id="deleteAccountBtn"', html)
+        self.assertNotIn("available 24/7", html)
+
+        response = self.client.get(f"/api/account/export?user_id={other.id}")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "application/json")
+        self.assertTrue(response.headers["Content-Disposition"].startswith("attachment;"))
+        self.assertTrue(response.cache_control.private and response.cache_control.no_store)
+        self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(set(response.json), {"account", "applications", "uploaded_credentials", "exported_at"})
+        self.assertEqual(response.json["account"]["id"], account.id)
+        self.assertNotIn(other.email.encode(), response.data)
+        self.assertNotIn(b"synthetic private hash", response.data)
 
     def test_templates_contain_csrf_meta_tag(self):
         """Verify rendered templates include <meta name='csrf-token'>."""

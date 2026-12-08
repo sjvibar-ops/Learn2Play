@@ -3,34 +3,35 @@ const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { runInNewContext } = require("node:vm");
 
-function loadDashboard(script, now, bookings, elementIds, tabs = []) {
+function loadDashboard(script, now, bookings, elementIds, tabs = [], options = {}) {
   const elements = new Map(elementIds.map(id => [id, { textContent: "" }]));
   for (const element of elements.values()) {
-    element.addEventListener = () => {};
+    element.addEventListener = (event, handler) => { element[event] = handler; };
     element.replaceChildren = text => { element.textContent = text; };
   }
   const document = {
     body: { dataset: {} },
     getElementById: id => elements.get(id) || null,
-    querySelector: () => null,
+    querySelector: selector => selector === 'meta[name="csrf-token"]' ? {content: "test-csrf"} : null,
     querySelectorAll: selector => selector === ".session-tab" ? tabs : [],
-    addEventListener() {},
+    addEventListener(event, handler) { if (options.handlers) options.handlers[event] = handler; },
   };
   class FixedDate extends Date {
     static now() { return Date.parse(now); }
   }
   runInNewContext(readFileSync(join(__dirname, "../static/js", script), "utf8"), {
     document,
-    window: { L2UserId: 42, setInterval() {} },
+    window: { L2UserId: 42, setInterval() {}, confirm: options.confirm, alert: options.alert },
     Date: FixedDate,
-    fetch: async url => ({
+    fetch: options.fetch || (async url => ({
       ok: true,
       json: async () => ({
         "/api/bookings": { ok: true, bookings },
         "/api/me": { user: { roles: ["student"] } },
         "/api/availability": { ok: true, availability: [] },
+        "/api/bookings/reschedule-proposals": {ok: true, proposals: {}},
       })[url],
-    }),
+    })),
     console,
   });
   return elements;
@@ -124,15 +125,15 @@ async function checkJoinVisibilityAroundStartAndEnd() {
     ["2026-11-15T16:29:59Z", true],
     ["2026-11-15T16:30:00Z", false],
   ]) {
-    const page = loadDashboard("sessions.js", now, [session], ids);
+    const page = loadDashboard("sessions.js", now, [{...session, jaas_join: {available: visible, message: "The scheduled meeting has ended."}}], ids);
     const learnerList = page.get("sessionList");
     const cards = [];
     learnerList.querySelectorAll = () => cards;
     Object.defineProperty(learnerList, "innerHTML", {
       set(html) {
-        for (const match of html.matchAll(/<article[^>]*data-booking-status="([^"]+)" data-start-time="([^"]+)" data-duration="([^"]*)"[^>]*>([\s\S]*?)<\/article>/g)) {
-          const [, bookingStatus, startTime, duration, contents] = match;
-          cards.push({ dataset: { bookingStatus, startTime, duration }, contents });
+        for (const match of html.matchAll(/<article[^>]*data-booking-status="([^"]+)" data-start-time="([^"]+)" data-duration="([^"]*)" data-attendance-due="([^"]*)"[^>]*>([\s\S]*?)<\/article>/g)) {
+          const [, bookingStatus, startTime, duration, attendanceDue, contents] = match;
+          cards.push({ dataset: { bookingStatus, startTime, duration, attendanceDue }, contents });
         }
       },
     });
@@ -140,7 +141,7 @@ async function checkJoinVisibilityAroundStartAndEnd() {
 
     assert.equal(cards.length, 1);
     assert.equal(cards[0].hidden, !visible, now);
-    assert.match(cards[0].contents, /join-session" data-id="91"/);
+    assert.equal(/join-session" data-id="91"/.test(cards[0].contents), visible, now);
     assert.equal(page.get("upcomingCount").textContent, visible ? "1" : "0", now);
     const educatorList = page.get("mentorUpcomingList").innerHTML;
     assert.equal(/join-session" data-id="91"/.test(educatorList), visible, now);
@@ -166,8 +167,182 @@ async function checkEndedBookingMessages() {
   }
 }
 
+async function checkProviderCancellationAndReschedulingFeedback() {
+  const session = {...booking(94, "2026-11-16T16:00:00Z"), student_id: 23, duration: 60,
+    jaas_join: {available: false, message: "Video opens 10 minutes before start."}};
+  const handlers = {};
+  const posts = [];
+  let confirmed = false;
+  let cancelled = false;
+  let failCancel = true;
+  let scheduleMode = "unavailable";
+  const respond = (data, ok = true) => ({ok, json: async () => data});
+  const page = loadDashboard("sessions.js", "2026-11-15T16:00:00Z", [],
+    ["mentorUpcomingList", "sessionActionStatus"], [], {
+      handlers, confirm: () => confirmed, alert: message => assert.fail(message),
+      fetch: async (url, options) => {
+        if (url === "/api/me") return respond({user: {roles: ["mentor"]}});
+        if (url === "/api/bookings") return respond({ok: true, bookings: cancelled ? [] : [session]});
+        if (url === "/api/bookings/reschedule-proposals") {
+          if (scheduleMode === "unavailable") return respond({ok: false}, false);
+          if (scheduleMode === "missing") return respond({ok: true});
+          if (scheduleMode === "pending") return respond({ok: true, proposals: {
+            94: {id: 5, requested_by: 23, proposed_start: "2026-11-17T16:00:00Z"},
+          }});
+          return respond({ok: true, proposals: {}, rejected: {94: {id: 5}}});
+        }
+        posts.push({url, options});
+        if (url.endsWith("/reschedule")) {
+          return respond({ok: false, message: "The appointment or proposed time is no longer available."}, false);
+        }
+        if (failCancel) return respond({ok: false, message: "You cannot cancel this booking."}, false);
+        cancelled = true;
+        return respond({ok: true, status: "cancelled"});
+      },
+    });
+  await new Promise(resolve => setImmediate(resolve));
+  const card = page.get("mentorUpcomingList");
+  const status = page.get("sessionActionStatus");
+  const click = async (className, dataset = {}) => handlers.click({target: {closest: () => ({
+    dataset: {id: "94", ...dataset},
+    classList: {contains: name => name === className},
+    setAttribute() {}, removeAttribute() {},
+  })}});
+  assert.match(card.innerHTML, /Cancel booking/);
+  assert.match(card.innerHTML, /Rescheduling is temporarily unavailable/);
+  assert.match(card.innerHTML, /Video opens 10 minutes/);
+  await click("cancel-booking");
+  assert.equal(posts.length, 0);
+  scheduleMode = "missing";
+  await click("retry-rescheduling");
+  assert.match(card.innerHTML, /Rescheduling is temporarily unavailable/);
+  scheduleMode = "pending";
+  await click("retry-rescheduling");
+  assert.match(card.innerHTML, /Accept new time/);
+  await click("booking-action", {action: "accept-time", proposal: "5"});
+  assert.equal(posts[0].url, "/api/bookings/94/reschedule");
+  assert.deepEqual(JSON.parse(posts[0].options.body), {action: "accept", proposal_id: 5});
+  assert.match(status.textContent, /no longer available/);
+  assert.match(card.innerHTML, /Accept new time/);
+  scheduleMode = "rejected";
+  await click("retry-rescheduling");
+  assert.match(card.innerHTML, /Your proposed time was declined/);
+  confirmed = true;
+  await click("cancel-booking");
+  assert.equal(posts[1].url, "/api/bookings/94/cancel");
+  assert.equal(posts[1].options.method, "POST");
+  assert.equal(posts[1].options.headers["X-CSRFToken"], "test-csrf");
+  assert.match(status.textContent, /cannot cancel/);
+  assert.match(card.innerHTML, /Cancel booking/);
+  failCancel = false;
+  await click("cancel-booking");
+  assert.match(status.textContent, /Booking cancelled. No refund was issued/);
+  assert.doesNotMatch(card.innerHTML, /Cancel booking/);
+}
+
+async function checkBookingRequestReturnsToSessions() {
+  const elements = new Map();
+  const create = () => ({
+    value: "", dataset: {}, children: [], handlers: {}, classList: {toggle() {}},
+    replaceChildren() { this.children = []; }, append(child) { this.children.push(child); },
+    addEventListener(name, handler) { this.handlers[name] = handler; },
+    querySelectorAll() { return this.children; },
+  });
+  const get = id => {
+    if (!elements.has(id)) elements.set(id, create());
+    return elements.get(id);
+  };
+  get("bookingPage").dataset.tutorId = "7";
+  get("bookingTopic").value = "Algebra";
+  let redirect;
+  let request;
+  runInNewContext(readFileSync(join(__dirname, "../static/js/booking.js"), "utf8"), {
+    document: {getElementById: get, createElement: create, querySelectorAll: () => [],
+      querySelector: () => ({content: "fixture-csrf"})},
+    window: {setTimeout: callback => callback(), location: {assign: url => { redirect = url; }}},
+    fetch: async (url, options) => {
+      if (url.startsWith("/api/tutors/7/availability?")) {
+        return {ok: true, json: async () => ({ok: true, slots: ["10:00"]})};
+      }
+      request = {url, options};
+      return {ok: true, json: async () => ({ok: true, payment_url: "/payments/bookings/8"})};
+    },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  get("slotGrid").children[0].handlers.click();
+  await get("submitBooking").handlers.click();
+  assert.equal(request.url, "/api/bookings");
+  assert.equal(JSON.parse(request.options.body).time, "10:00");
+  assert.equal(redirect, "/sessions");
+  assert.match(get("bookingFeedback").textContent, /response/);
+}
+
+async function checkBookingListFailureAndRetry() {
+  let unavailable = true;
+  const fixture = {...booking(99, "2026-11-16T16:00:00Z"), student_id: 23};
+  const page = loadDashboard("sessions.js", "2026-11-15T18:00:00Z", [],
+    ["mentorUpcomingList", "sessionLoadError", "retrySessions"], [], {
+      fetch: async url => {
+        if (url === "/api/bookings" && unavailable) throw new TypeError("Network unavailable");
+        return {ok: true, json: async () => url === "/api/bookings"
+          ? {ok: true, bookings: [fixture]} : {ok: true, proposals: {}}};
+      },
+    });
+  const card = page.get("mentorUpcomingList");
+  const error = page.get("sessionLoadError");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(error.hidden, false);
+  assert.equal(card.innerHTML, undefined);
+  unavailable = false;
+  await page.get("retrySessions").click();
+  assert.equal(error.hidden, true);
+  assert.match(card.innerHTML, /Cancel booking/);
+}
+
+async function checkJourneyStatuses() {
+  const scheduled = "2026-11-15T16:00:00Z";
+  const bookingDue = {...booking(95, scheduled), duration: 60, payment_required: true, payment_satisfied: true,
+    payment_status: "VERIFIED"};
+  const completed = {...booking(96, scheduled, "completed"), xp_awarded: true};
+  const reopened = {...booking(97, scheduled), duration: 60, attendance_resolution: "reopen",
+    payment_required: true, payment_satisfied: false, payment_status: "SUBMITTED"};
+  const pending = {...booking(98, "2026-11-16T16:00:00Z", "pending"), payment_required: true,
+    payment_status: "PENDING", payment_satisfied: false, payment_url: "/payments/bookings/98"};
+  const page = loadDashboard("sessions.js", "2026-11-15T18:00:00Z", [bookingDue, completed, reopened, pending],
+    ["sessionList", "mentorUpcomingList", "mentorOutcomeList", "upcomingCount"]);
+  const learner = page.get("sessionList");
+  const cards = [];
+  learner.querySelectorAll = () => cards;
+  let markup;
+  Object.defineProperty(learner, "innerHTML", {
+    set(html) {
+      markup = html;
+      for (const m of html.matchAll(/data-booking-status="([^"]+)" data-start-time="([^"]+)" data-duration="([^"]*)" data-attendance-due="([^"]+)"/g)) {
+        const [, bookingStatus, startTime, duration, attendanceDue] = m;
+        cards.push({dataset: {bookingStatus, startTime, duration, attendanceDue}});
+      }
+    },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(cards.length, 4);
+  assert.equal(cards[0].hidden, false);
+  assert.equal(cards[2].hidden, true);
+  assert.equal(page.get("upcomingCount").textContent, "2");
+  assert.match(markup, /data-id="95" data-action="confirm-attendance"/);
+  assert.match(markup, /Do not send payment yet/);
+  assert.match(markup, /Payment proof is awaiting verification/);
+  assert.match(page.get("mentorUpcomingList").innerHTML, /Required payment verified/);
+  assert.match(page.get("mentorUpcomingList").innerHTML, /Attendance review reopened/);
+  assert.match(page.get("mentorOutcomeList").innerHTML, /Booking status: completed/);
+  assert.match(page.get("mentorOutcomeList").innerHTML, /Both participants confirmed attendance/);
+}
+
 (async () => {
+  await checkBookingRequestReturnsToSessions();
+  await checkJourneyStatuses();
+  await checkBookingListFailureAndRetry();
   await checkEndedBookingMessages();
+  await checkProviderCancellationAndReschedulingFeedback();
   await checkSessionFilters();
   await checkJoinVisibilityAroundStartAndEnd();
   await checkEducatorNextSession();

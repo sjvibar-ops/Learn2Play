@@ -112,12 +112,14 @@
       <button class="ftab" data-status="all">All</button>
     </div>
 
-    <div class="report-list" id="reportList">
+    <p id="reportStatus" role="status"></p>
+    <button type="button" id="retryReports" hidden>Retry loading reports</button>
+    <div class="report-list" id="reportList" aria-busy="true">
       <div class="empty-state"><div class="ei">⏳</div><h3>Loading reports…</h3></div>
     </div>
   </div>
 
-  <div class="toast" id="toast"></div>
+  <div class="toast" id="toast" role="status"></div>
 
   <script src="{{ url_for('static', filename='js/script.js') }}" defer></script>
   <script>
@@ -134,17 +136,44 @@
       return new Date(iso).toLocaleString('en-PH', { year:'numeric', month:'short', day:'numeric', hour:'2-digit', minute:'2-digit' });
     }
 
-    async function loadReports(status) {
-      reportList.innerHTML = '<div class="empty-state"><div class="ei">⏳</div><h3>Loading…</h3></div>';
-      const res = await fetch('/api/admin/reports?status=' + status, { credentials:'same-origin' });
-      const data = await res.json();
-      if (!data.ok || !data.reports.length) {
-        reportList.innerHTML = `<div class="empty-state"><div class="ei">📭</div><h3>No ${status} reports.</h3></div>`;
-        return;
+    const reportStatus = document.getElementById('reportStatus');
+    const retry = document.getElementById('retryReports');
+    const statuses = ['open', 'reviewed', 'dismissed'];
+    const pending = new Set();
+    let activeStatus = 'open';
+    let generation = 0;
+
+    async function loadReports() {
+      const status = activeStatus;
+      const request = ++generation;
+      reportList.replaceChildren();
+      reportList.setAttribute('aria-busy', 'true');
+      reportStatus.textContent = 'Loading reports…';
+      retry.hidden = true;
+      try {
+        const res = await fetch('/api/admin/reports?status=' + status, {credentials: 'same-origin'});
+        const data = await res.json();
+        if (request !== generation) return;
+        const ids = new Set();
+        if (!res.ok || data?.ok !== true || !Array.isArray(data.reports) || !data.reports.every(row => {
+          if (!Number.isSafeInteger(row?.id) || row.id <= 0 || ids.has(row.id)
+              || !statuses.includes(row.status) || (status !== 'all' && row.status !== status)) return false;
+          ids.add(row.id);
+          return true;
+        })) throw new Error('Invalid report response');
+        reportStatus.textContent = data.reports.length ? '' : (status === 'all' ? 'No reports.' : `No ${status} reports.`);
+        data.reports.forEach(renderReport);
+      } catch {
+        if (request !== generation) return;
+        reportList.replaceChildren();
+        reportStatus.textContent = 'Reports could not be loaded. Try again.';
+        retry.hidden = false;
+      } finally {
+        if (request === generation) reportList.setAttribute('aria-busy', 'false');
       }
-      reportList.innerHTML = '';
-      data.reports.forEach(r => renderReport(r));
     }
+
+    retry.addEventListener('click', loadReports);
 
     async function getCsrfToken() {
       const meta = document.querySelector('meta[name="csrf-token"]');
@@ -157,7 +186,7 @@
 
     function renderReport(r) {
       const card = document.createElement('div');
-      const statusValue = ['open', 'reviewed', 'dismissed'].includes(r.status) ? r.status : 'open';
+      const statusValue = r.status;
       card.className = 'report-card ' + statusValue;
       card.id = 'rpt-' + r.id;
 
@@ -167,7 +196,7 @@
             <div class="report-title"></div>
             <span class="report-status-badge"></span>
           </div>
-          <div class="report-date"></div>
+          <div><div class="report-date"></div><div class="report-booking"></div><div class="report-reviewed"></div></div>
         </div>
         <div class="report-parties">
           <div class="party">
@@ -184,13 +213,15 @@
         <div class="report-details"></div>
         <div class="admin-note-display"><strong>Admin note</strong><span></span></div>
         <div class="report-actions"></div>
-        <div class="admin-note-wrap"><textarea class="note-input" placeholder="Add a note (optional)…"></textarea><button class="note-submit">Confirm</button></div>
+        <div class="admin-note-wrap"><textarea class="note-input" aria-label="Optional administrator note" maxlength="1000" placeholder="Add a note (optional)…"></textarea><button class="note-submit">Confirm</button></div>
       `;
       card.querySelector('.report-title').textContent = '🚩 ' + (r.reason || 'Report');
       const badge = card.querySelector('.report-status-badge');
       badge.classList.add(statusValue);
       badge.textContent = statusValue[0].toUpperCase() + statusValue.slice(1);
       card.querySelector('.report-date').textContent = fmt(r.created_at);
+      card.querySelector('.report-booking').textContent = r.appointment_id ? `Booking #${r.appointment_id}` : '';
+      card.querySelector('.report-reviewed').textContent = r.reviewed_at ? `Decided ${fmt(r.reviewed_at)}` : '';
       card.querySelector('.reporter-name').textContent = r.reporter?.name || 'Unknown';
       card.querySelector('.reporter-email').textContent = r.reporter?.email || '';
       card.querySelector('.reported-name').textContent = r.reported?.name || 'Unknown';
@@ -212,12 +243,14 @@
         dismiss.className = 'btn-mark dismiss';
         dismiss.textContent = '🚫 Dismiss';
         dismiss.addEventListener('click', () => toggleNote(r.id, 'dismissed'));
+        review.disabled = dismiss.disabled = pending.has(r.id);
         actions.append(review, dismiss);
         const id = Number(r.id);
         noteWrap.id = 'nw-' + id;
         noteWrap.querySelector('.note-input').id = 'note-' + id;
         const confirm = noteWrap.querySelector('.note-submit');
         confirm.id = 'nsub-' + id;
+        confirm.disabled = pending.has(id);
         noteWrap.hidden = true;
       } else {
         actions.hidden = true;
@@ -226,42 +259,67 @@
       reportList.appendChild(card);
     }
 
-    let pendingAction = {};
     function toggleNote(id, action) {
+      if (pending.has(id)) return;
       const nw = document.getElementById('nw-' + id);
-      pendingAction[id] = action;
       nw.hidden = false;
-      nw.classList.toggle('open');
-      if (!nw.classList.contains('open')) nw.hidden = true;
-      document.getElementById('nsub-' + id).onclick = () => submitAction(id, action);
+      nw.classList.add('open');
+      const confirm = document.getElementById('nsub-' + id);
+      confirm.textContent = action === 'reviewed' ? 'Confirm review' : 'Confirm dismissal';
+      confirm.onclick = () => submitAction(id, action);
+      nw.querySelector('textarea').focus();
     }
 
     async function submitAction(id, action) {
+      if (pending.has(id)) return;
       const note = document.getElementById('note-' + id).value;
-      const token = await getCsrfToken();
-      const res = await fetch('/api/admin/reports/' + id + '/' + action, {
-        method: 'POST', credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token },
-        body: JSON.stringify({ note })
-      });
-      const data = await res.json();
-      if (data.ok) {
-        document.getElementById('rpt-' + id).remove();
-        showToast('Report ' + action + '.', 'ok');
-      } else {
-        showToast(data.message || 'Error.', 'err');
+      const buttons = document.getElementById('rpt-' + id).querySelectorAll('button');
+      pending.add(id);
+      buttons.forEach(button => { button.disabled = true; });
+      let submitted = false;
+      let refresh = false;
+      try {
+        const token = await getCsrfToken();
+        submitted = true;
+        const res = await fetch('/api/admin/reports/' + id + '/' + action, {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-CSRFToken': token },
+          body: JSON.stringify({note})
+        });
+        const data = await res.json();
+        if (res.ok && data?.ok === true) {
+          showToast('Report ' + action + '.');
+          refresh = true;
+        } else {
+          showToast(data?.message || 'The report decision could not be confirmed.', 'err');
+          refresh = res.status === 409 || res.status >= 500 || res.ok;
+        }
+      } catch (error) {
+        showToast(submitted ? 'The report decision could not be confirmed. Checking the current queue.' : error.message, 'err');
+        refresh = submitted;
+      } finally {
+        pending.delete(id);
+        if (refresh) {
+          await loadReports();
+        } else {
+          document.getElementById('rpt-' + id)?.querySelectorAll('button').forEach(button => { button.disabled = false; });
+        }
       }
     }
 
     document.querySelectorAll('.ftab').forEach(btn => {
       btn.addEventListener('click', function() {
-        document.querySelectorAll('.ftab').forEach(b => b.classList.remove('active'));
-        this.classList.add('active');
-        loadReports(this.dataset.status);
+        document.querySelectorAll('.ftab').forEach(b => {
+          b.classList.toggle('active', b === this);
+          b.setAttribute('aria-pressed', String(b === this));
+        });
+        activeStatus = this.dataset.status;
+        loadReports();
       });
     });
 
-    loadReports('open');
+    document.querySelectorAll('.ftab').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.status === activeStatus)));
+    loadReports();
   </script>
 </body>
 </html>

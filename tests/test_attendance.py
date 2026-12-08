@@ -50,6 +50,18 @@ class AttendanceIntegrationTests(unittest.TestCase):
     def resolve(self, aid, outcome, reason='Independent dispute review completed'):
         return self.client(self.admin).post(f'/api/admin/attendance/{aid}/resolve',json=dict(outcome=outcome,reason=reason))
 
+    def test_admin_dispute_queue_links_to_existing_payment_review(self):
+        aid = self.booking(payment="SUBMITTED")
+        self.assertEqual(self.act(self.student, aid, "dispute-attendance", note="The educator did not join.").status_code, 200)
+        with self.app.app_context():
+            payment_id = Payment.query.filter_by(appointment_id=aid).one().id
+        self.assertEqual(self.client(self.other).get("/admin/attendance").status_code, 403)
+        page = self.client(self.admin).get("/admin/attendance")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Payment: SUBMITTED", page.data)
+        self.assertIn(f"payment_id={payment_id}".encode(), page.data)
+        self.assertIn(b"Open payment review", page.data)
+
     def test_both_confirmation_orders_and_provider_tracks_award_exactly_once(self):
         for role,provider in [('mentor',self.mentor),('coach',self.coach)]:
             for reverse in (False,True):

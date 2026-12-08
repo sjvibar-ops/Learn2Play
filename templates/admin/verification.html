@@ -165,89 +165,74 @@
       <button class="ftab" data-status="revision_required" aria-pressed="false">Needs Revision</button>
     </div>
 
-    <div class="app-list" id="appList" aria-live="polite" aria-busy="true">
+    <p id="applicationStatus" role="status"></p>
+<button type="button" id="retryApplications" hidden>Retry loading applications</button>
+<div class="app-list" id="appList" aria-live="polite" aria-busy="true">
       <div class="empty-state"><div class="ei">⏳</div><h3>Loading applications…</h3></div>
     </div>
   </div>
 
-  <div class="toast" id="toast"></div>
+  <div class="toast" id="toast" role="status"></div>
 
   <script src="{{ url_for('static', filename='js/script.js') }}" defer></script>
   <script>
     let currentStatus = 'pending';
-const list = document.getElementById('appList');
-const toast = document.getElementById('toast');
+    let generation = 0;
+    let toastTimer;
+    const list = document.getElementById('appList');
+    const toast = document.getElementById('toast');
+    const statusMessage = document.getElementById('applicationStatus');
+    const retry = document.getElementById('retryApplications');
+    const filters = document.querySelectorAll('.ftab');
+    const pendingReviews = new Set();
 
-let csrfToken = '';
-
-async function getCsrfToken() {
-  const res = await fetch('/api/csrf-token', {
-    credentials: 'same-origin'
-  });
-
-  const data = await res.json();
-
-  if (!res.ok || !data.csrf_token) {
-    throw new Error('Unable to retrieve CSRF token.');
-  }
-
-  csrfToken = data.csrf_token;
-}
-
-    function showToast(msg, type = 'ok') {
-      toast.textContent = msg;
-      toast.className = 'toast show ' + type;
-      setTimeout(() => { toast.className = 'toast'; }, 3500);
+    async function getCsrfToken() {
+      const res = await fetch('/api/csrf-token', {credentials: 'same-origin'});
+      const data = await res.json();
+      if (!res.ok || typeof data?.csrf_token !== 'string' || !data.csrf_token) {
+        throw new Error('Unable to retrieve CSRF token.');
+      }
+      return data.csrf_token;
     }
 
-    function roleLabel(r) { return r === 'mentor' ? 'Teacher' : 'Coach'; }
+    function showToast(msg, type = 'ok') {
+      clearTimeout(toastTimer);
+      toast.textContent = msg;
+      toast.className = 'toast show ' + type;
+      if (type === 'ok') toastTimer = setTimeout(() => { toast.className = 'toast'; }, 3500);
+    }
+
     function fmt(iso) {
       return new Date(iso).toLocaleDateString('en-PH', { year:'numeric', month:'short', day:'numeric' });
     }
 
-    async function loadApps(status) {
+    async function loadApps() {
+      const status = currentStatus;
+      const request = ++generation;
+      list.replaceChildren();
       list.setAttribute('aria-busy', 'true');
-      list.innerHTML = '<div class="empty-state"><div class="ei">⏳</div><h3>Loading…</h3></div>';
+      statusMessage.textContent = 'Loading applications…';
+      retry.hidden = true;
       try {
-        const res = await fetch('/api/admin/applications?status=' + encodeURIComponent(status), { credentials: 'same-origin' });
+        const res = await fetch('/api/admin/applications?status=' + status, {credentials: 'same-origin'});
         const data = await res.json();
-        if (!res.ok || !data.ok) throw new Error(data.message || 'Could not load applications.');
-        if (!Array.isArray(data.applications) || !data.applications.length) {
-          showApplicationsEmptyState(status);
-          return;
-        }
-        list.innerHTML = '';
-        data.applications.forEach(app => renderCard(app));
-      } catch (err) {
-        console.error(err);
-        list.innerHTML = '<div class="empty-state"><div class="ei">!</div><h3>Could not load applications</h3><p>Please try selecting this filter again.</p></div>';
+        if (request !== generation) return;
+        const ids = new Set();
+        if (!res.ok || data?.ok !== true || !Array.isArray(data.applications) || !data.applications.every(app => {
+          if (!Number.isSafeInteger(app?.id) || app.id <= 0 || ids.has(app.id) || app.status !== status) return false;
+          ids.add(app.id);
+          return true;
+        })) throw new Error('Invalid applications response');
+        statusMessage.textContent = data.applications.length ? '' : 'No applications match this filter.';
+        data.applications.forEach(renderCard);
+      } catch {
+        if (request !== generation) return;
+        list.replaceChildren();
+        statusMessage.textContent = 'Applications could not be loaded. Try again.';
+        retry.hidden = false;
       } finally {
-        list.setAttribute('aria-busy', 'false');
+        if (request === generation) list.setAttribute('aria-busy', 'false');
       }
-    }
-
-    function showApplicationsEmptyState(status = currentStatus) {
-      const state = document.createElement('div');
-      state.className = 'empty-state';
-      const icon = document.createElement('div');
-      icon.className = 'ei';
-      icon.textContent = status === 'pending' ? '✓' : '⌕';
-      const message = document.createElement('h3');
-      const statusLabels = { pending: 'pending', approved: 'approved', rejected: 'rejected', revision_required: 'revision' };
-      message.textContent = status === 'pending'
-        ? 'No pending applications.'
-        : `No ${statusLabels[status] || 'matching'} applications.`;
-      const detail = document.createElement('p');
-      detail.textContent = status === 'pending'
-        ? 'New teacher and coach applications will appear here when they are ready for review.'
-        : 'Applications that match this status will appear here.';
-      state.append(icon, message, detail);
-      list.replaceChildren(state);
-    }
-
-    function removeApplicationCard(id) {
-      document.getElementById('app-' + id)?.remove();
-      if (!list.querySelector('.app-card')) showApplicationsEmptyState();
     }
 
     function renderCard(app) {
@@ -312,7 +297,7 @@ async function getCsrfToken() {
         const approveButton = document.createElement('button');
         approveButton.className = 'btn-approve';
         approveButton.textContent = '✅ Approve';
-        approveButton.addEventListener('click', () => approve(appId, approveButton));
+        approveButton.addEventListener('click', () => submitReview(appId, 'approve', {}));
         const rejectButton = document.createElement('button');
         rejectButton.className = 'btn-reject';
         rejectButton.textContent = '❌ Reject';
@@ -327,7 +312,7 @@ async function getCsrfToken() {
         const confirm = document.createElement('button');
         confirm.className = 'reject-submit';
         confirm.textContent = 'Confirm Rejection';
-        confirm.addEventListener('click', () => reject(appId, confirm));
+        confirm.addEventListener('click', () => submitReview(appId, 'reject', {reason: reason.value}));
         rejectWrap.append(reason, confirm);
         const revisionButton = document.createElement('button');
         revisionButton.className = 'btn-revision';
@@ -347,9 +332,10 @@ async function getCsrfToken() {
         const confirmRevision = document.createElement('button');
         confirmRevision.className = 'reject-submit';
         confirmRevision.textContent = 'Send Revision Request';
-        confirmRevision.addEventListener('click', () => requestRevision(appId, confirmRevision));
+        confirmRevision.addEventListener('click', () => requestRevision(appId, note.value));
         revisionWrap.append(note, help, confirmRevision);
         actions.append(approveButton, rejectButton, revisionButton, rejectWrap, revisionWrap);
+        setReviewBusy(card, pendingReviews.has(appId));
       } else {
         const status = document.createElement('span');
         const labels = { approved: 'Approved', rejected: 'Rejected', revision_required: 'Needs Revision' };
@@ -372,131 +358,75 @@ async function getCsrfToken() {
       document.getElementById('rw-' + id).classList.remove('open');
     }
 
-    async function requestRevision(id, btn) {
-      if (btn.classList.contains('btn-loading')) return;
-      const note = document.getElementById('revision-note-' + id).value.trim();
+    function setReviewBusy(card, busy) {
+      if (!card) return;
+      card.setAttribute('aria-busy', String(busy));
+      card.querySelectorAll('.app-actions button, .app-actions textarea').forEach(control => {
+        control.disabled = busy;
+      });
+    }
+
+    function requestRevision(id, value) {
+      const note = value.trim();
       if (note.length < 10 || note.length > 500) {
         showToast('Revision note must contain 10 to 500 characters.', 'err');
         return;
       }
-      btn.classList.add('btn-loading');
-      btn.disabled = true;
+      return submitReview(id, 'request-revision', {note});
+    }
+
+    async function submitReview(id, action, payload) {
+      if (pendingReviews.has(id)) return;
+      const card = document.getElementById('app-' + id);
+      if (!card) return;
+      pendingReviews.add(id);
+      setReviewBusy(card, true);
+      let submitted = false;
+      let refresh = false;
       try {
-        await getCsrfToken();
-        const res = await fetch('/api/admin/applications/' + id + '/request-revision', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken },
-          body: JSON.stringify({ note })
+        const token = await getCsrfToken();
+        submitted = true;
+        const res = await fetch('/api/admin/applications/' + id + '/' + action, {
+          method: 'POST', credentials: 'same-origin',
+          headers: {'Content-Type': 'application/json', 'X-CSRFToken': token},
+          body: JSON.stringify(payload)
         });
         const data = await res.json();
-        if (res.ok && data.ok) {
-          removeApplicationCard(id);
-          showToast('Revision requested.', 'ok');
+        if (res.ok && data?.ok === true) {
+          const messages = {approve: 'Application approved.', reject: 'Application rejected.',
+                            'request-revision': 'Revision requested.'};
+          showToast(messages[action]);
+          refresh = true;
         } else {
-          showToast(data.message || 'Unable to request revision.', 'err');
-          if (res.status === 409) await loadApps(currentStatus);
+          showToast(data?.message || 'Could not record the application decision.', 'err');
+          refresh = res.status === 404 || res.status === 409 || res.status >= 500 || res.ok;
         }
-      } catch (err) {
-        console.error(err);
-        showToast('Something went wrong. Please try again.', 'err');
+      } catch {
+        showToast(submitted ? 'Could not confirm the decision. Checking the current queue.'
+                            : 'Could not obtain a security token. Try the decision again.', 'err');
+        refresh = submitted;
       } finally {
-        btn.classList.remove('btn-loading');
-        btn.disabled = false;
+        pendingReviews.delete(id);
+        // Read the authoritative list for the current filter, including any resubmission.
+        if (refresh) await loadApps();
+        else setReviewBusy(document.getElementById('app-' + id), false);
       }
     }
 
-    async function approve(id, btn) {
-  btn.classList.add('btn-loading');
-  btn.textContent = 'Approving…';
-
-  try {
-    await getCsrfToken();
-    const res = await fetch('/api/admin/applications/' + id + '/approve', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-CSRFToken': csrfToken
-      },
-      body: JSON.stringify({})
-    });
-
-    const data = await res.json();
-
-    if (data.ok) {
-      removeApplicationCard(id);
-      showToast('Application approved!', 'ok');
-    } else {
-      showToast(data.message || 'Error.', 'err');
-      if (res.status === 409) await loadApps(currentStatus);
-      btn.classList.remove('btn-loading');
-      btn.textContent = '✅ Approve';
-    }
-  } catch (err) {
-    console.error(err);
-    showToast('Something went wrong. Please try again.', 'err');
-    btn.classList.remove('btn-loading');
-    btn.textContent = '✅ Approve';
-  }
-}
-
-    async function reject(id, btn) {
-  btn.classList.add('btn-loading');
-
-  const reason = document.getElementById('reason-' + id).value;
-
-  try {
-    await getCsrfToken();
-    const res = await fetch('/api/admin/applications/' + id + '/reject', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-CSRFToken': csrfToken
-      },
-      body: JSON.stringify({ reason })
-    });
-
-    const data = await res.json();
-
-    if (data.ok) {
-      removeApplicationCard(id);
-      showToast('Application rejected.', 'ok');
-    } else {
-      showToast(data.message || 'Error.', 'err');
-      if (res.status === 409) await loadApps(currentStatus);
-      btn.classList.remove('btn-loading');
-    }
-  } catch (err) {
-    console.error(err);
-    showToast('Something went wrong. Please try again.', 'err');
-    btn.classList.remove('btn-loading');
-  }
-}
-
-    // Filter tabs
-    document.querySelectorAll('.ftab').forEach(btn => {
-      btn.addEventListener('click', function() {
-        document.querySelectorAll('.ftab').forEach(b => { b.classList.remove('active'); b.setAttribute('aria-pressed', 'false'); });
-        this.classList.add('active');
-        this.setAttribute('aria-pressed', 'true');
-        currentStatus = this.dataset.status;
-        loadApps(currentStatus);
+    filters.forEach(button => {
+      button.setAttribute('aria-pressed', String(button.dataset.status === currentStatus));
+      button.addEventListener('click', () => {
+        if (button.dataset.status === currentStatus) return;
+        currentStatus = button.dataset.status;
+        filters.forEach(filter => {
+          filter.classList.toggle('active', filter === button);
+          filter.setAttribute('aria-pressed', String(filter === button));
+        });
+        loadApps();
       });
     });
-
-    async function initializeVerificationPage() {
-  try {
-    await getCsrfToken();
-    await loadApps('pending');
-  } catch (err) {
-    console.error(err);
-    showToast('Failed to initialize verification page.', 'err');
-  }
-}
-
-initializeVerificationPage();
+    retry.addEventListener('click', loadApps);
+    loadApps();
   </script>
 </body>
 </html>

@@ -4,7 +4,7 @@ from datetime import date, datetime, time, timedelta, timezone
 
 from flask import Blueprint, abort, jsonify, request
 from flask_login import current_user, login_required
-from sqlalchemy import inspect
+from sqlalchemy import func, inspect
 
 if __package__:
     from .extensions import db
@@ -90,11 +90,19 @@ def available(appointment, start):
 @reschedules.get("/reschedule-proposals")
 @login_required
 def list_proposals():
-    results = RescheduleProposal.query.join(Appointment).filter(
-        RescheduleProposal.status == "pending",
-        (Appointment.student_id == current_user.id) | (Appointment.provider_id == current_user.id),
-    ).all()
-    return jsonify(ok=True, proposals={str(row.appointment_id): snapshot(row) for row in results})
+    latest_ids = (db.session.query(func.max(RescheduleProposal.id))
+                  .join(Appointment)
+                  .filter((Appointment.student_id == current_user.id) |
+                          (Appointment.provider_id == current_user.id))
+                  .group_by(RescheduleProposal.appointment_id))
+    results = RescheduleProposal.query.filter(RescheduleProposal.id.in_(latest_ids),
+                                              RescheduleProposal.status.in_(("pending", "rejected"))).all()
+    return jsonify(
+        ok=True,
+        proposals={str(row.appointment_id): snapshot(row) for row in results if row.status == "pending"},
+        rejected={str(row.appointment_id): snapshot(row) for row in results
+                  if row.status == "rejected" and row.requested_by == current_user.id},
+    )
 
 
 @reschedules.get("/<int:booking_id>/reschedule")
@@ -142,6 +150,7 @@ def change(booking_id):
         proposal = RescheduleProposal(appointment_id=booking_id, requested_by=actor_id,
                                       previous_start=appointment.start_time, proposed_start=start)
         db.session.add(proposal)
+        db.session.flush()
         db.session.commit()
         return jsonify(ok=True, proposal=snapshot(proposal)), 201
     if action not in ("accept", "reject", "withdraw"):

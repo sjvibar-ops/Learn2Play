@@ -14,7 +14,8 @@ from sqlalchemy import event, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from __init__ import create_app
-from extensions import db
+from extensions import db, login_manager
+from provider_finance import allocation, balances, events
 from financial_ledger import _allocation_account, post_transaction
 from models import AdminAuditEvent, Appointment, LedgerAccount, LedgerLine, LedgerTransaction, Payment, PaymentEvent, User, utcnow
 from payments import record_event
@@ -24,29 +25,65 @@ from test_payments import PNG
 
 MIGRATIONS = str(Path(__file__).resolve().parents[1] / "migrations")
 PARENT = "f78b2c01d4e6"
-HEAD = "83ca40c9f279"
+HEAD = "8c5d2e71a903"
 
 
 def isolated_app(database, port, login, *, enabled=False):
-    return create_app({
+    harness = test_attendance_postgres.PostgresAttendanceConcurrencyTests
+    if port != harness.port:
+        raise test_attendance_postgres.RehearsalIdentityError("Unexpected rehearsal port")
+    app = create_app({
         "TESTING": True, "WTF_CSRF_ENABLED": False,
         "SQLALCHEMY_DATABASE_URI": f"postgresql+psycopg://{login}@127.0.0.1:{port}/{database}",
         "SQLALCHEMY_ENGINE_OPTIONS": {"connect_args": {"options": "-c lock_timeout=10000 -c statement_timeout=15000"}},
         "PAYMENT_LEDGER_APPROVAL_ENABLED": enabled,
     })
+    return harness.guard_app(app, database, login)
 
 
 def seed_identity(owner):
     with owner.app_context():
-        users = [
-            User(display_name=role, email=f"{uuid4().hex}@example.test", password_hash="fixture", is_admin=admin)
-            for role, admin in (("Student", False), ("Provider", False), ("Admin", True))
-        ]
-        db.session.add_all(users)
-        db.session.flush()
-        ids = tuple(user.id for user in users)
+        ids = []
+
+        for role, admin in (
+            ("Student", False),
+            ("Provider", False),
+            ("Admin", True),
+        ):
+            user_id = db.session.execute(
+                text("""
+                    INSERT INTO users (
+                        display_name,
+                        email,
+                        password_hash,
+                        roles_json,
+                        is_admin,
+                        is_active
+                    )
+                    VALUES (
+                        :display_name,
+                        :email,
+                        :password_hash,
+                        :roles_json,
+                        :is_admin,
+                        :is_active
+                    )
+                    RETURNING id
+                """),
+                {
+                    "display_name": role,
+                    "email": f"{uuid4().hex}@example.test",
+                    "password_hash": "fixture",
+                    "roles_json": '["student"]',
+                    "is_admin": admin,
+                    "is_active": True,
+                },
+            ).scalar_one()
+
+            ids.append(user_id)
+
         db.session.commit()
-        return ids
+        return tuple(ids)
 
 
 def seed_payment(owner, identities, *, amount="123.47", currency="PHP", historic=False, reference=None):
@@ -93,13 +130,11 @@ def migrated_postgres():
     try:
         # The port and both databases originate in this newly initialized
         # loopback cluster. No configured application URL is consulted.
-        with psycopg.connect(
-            host="127.0.0.1", port=harness.port, user="l2_attendance_test", dbname="postgres", autocommit=True,
-        ) as bootstrap:
+        with harness.connect_verified("postgres", "l2_attendance_test") as bootstrap:
             for command in (
                 "CREATE ROLE phase2_owner LOGIN", "CREATE ROLE phase2_flask LOGIN",
                 "CREATE ROLE learn2play_financial_runtime NOLOGIN",
-                "CREATE ROLE anon NOLOGIN", "CREATE ROLE authenticated NOLOGIN",
+                "CREATE ROLE anon LOGIN", "CREATE ROLE authenticated LOGIN",
                 "GRANT learn2play_financial_runtime TO phase2_flask",
                 "CREATE DATABASE phase2_cutover OWNER phase2_owner",
                 "CREATE DATABASE phase2_fresh OWNER phase2_owner",
@@ -122,12 +157,37 @@ def migrated_postgres():
         # Even an enabled, authorized request fails closed before the guard
         # has been installed. No verification is staged in the parent schema.
         before_guard = isolated_app("phase2_cutover", harness.port, "phase2_owner", enabled=True)
-        assert approve(before_guard, admin_ids[2], pre_cutover).status_code == 503
+
+        # The old parent schema does not contain columns expected by the
+        # current User ORM model. Supply a test-only authenticated admin
+        # principal so the real admin decorator and approval guard can run.
+        with patch.object(
+            login_manager,
+            "_user_callback",
+            lambda user_id: SimpleNamespace(
+                id=int(user_id),
+                is_authenticated=True,
+                is_active=True,
+                is_anonymous=False,
+                is_admin=True,
+            ),
+        ):
+            response = approve(before_guard, admin_ids[2], pre_cutover)
+
+        assert response.status_code == 503
+
         with before_guard.app_context():
             db.engine.dispose()
         with owner.app_context():
+            upgrade(directory=MIGRATIONS, revision="6d91c4a8e2f0")
+            assert db.session.get(Payment, historic).status == "VERIFIED"
+            assert db.session.get(Payment, pre_cutover).status == "SUBMITTED"
+            db.session.remove()
             upgrade(directory=MIGRATIONS)
             assert db.session.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == HEAD
+            assert db.session.get(Payment, historic).status == "VERIFIED"
+            assert db.session.get(Payment, pre_cutover).status == "SUBMITTED"
+            db.session.remove()
             assert db.session.execute(text("SELECT session_user")).scalar_one() == "phase2_owner"
             assert db.session.query(LedgerTransaction).count() == 0
             # The normal source-table access is an explicit prerequisite.
@@ -163,8 +223,9 @@ def test_development_catalog_sql_on_migrated_loopback_postgres(migrated_postgres
     reports = [diagnostic.section(application_schema={}), diagnostic.section(),
                diagnostic.section(), diagnostic.section()]
     schema = (*catalog.migration_graph(), *catalog.local_schema())
-    with psycopg.connect(url.replace("postgresql+psycopg:", "postgresql:", 1), autocommit=True,
-                         row_factory=psycopg.rows.dict_row) as connection:
+    harness = test_attendance_postgres.PostgresAttendanceConcurrencyTests
+    with harness.connect_verified("phase2_cutover", "phase2_flask",
+                                  row_factory=psycopg.rows.dict_row) as connection:
         # The fixture uses loopback trust and a test database name. Transaction
         # enforcement, remaining identity checks, and all catalog SQL are real.
         cursor_target = SimpleNamespace(pgconn=SimpleNamespace(ssl_in_use=True), execute=connection.execute)
@@ -179,7 +240,8 @@ def test_development_catalog_sql_on_migrated_loopback_postgres(migrated_postgres
         assert connection.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
     database, financial, metadata, access = reports
     assert database["migration"]["status"] == "UNVERIFIED"  # Fixture role lacks version-table access.
-    assert len(database["application_schema"]) == 21
+    assert len(database["application_schema"]) == 24
+    assert "social_accounts" in database["application_schema"]
     assert not any("uq_payments_verified_transfer" in finding or "uq_pending_reschedule" in finding
                    for finding in database["unverified"])
     assert financial["runtime_settings"]["default_isolation"] == "read committed"
@@ -188,6 +250,27 @@ def test_development_catalog_sql_on_migrated_loopback_postgres(migrated_postgres
                for function in financial["function_signatures"])
     assert diagnostic.summarize(metadata) == "NOT VERIFIED"
     assert diagnostic.summarize(access) == "NOT VERIFIED"
+
+
+def test_rollback_only_browser_acl_preview(migrated_postgres):
+    owner, runtime, *_ = migrated_postgres
+    url = owner.config["SQLALCHEMY_DATABASE_URI"].replace("postgresql+psycopg:", "postgresql:", 1)
+    assert "@127.0.0.1:" in url and url.endswith("/phase2_cutover")
+    draft = Path(MIGRATIONS).parent / "docs" / "staging-promotion-acl-review.sql"
+    harness = test_attendance_postgres.PostgresAttendanceConcurrencyTests
+    with harness.connect_verified("phase2_cutover", "phase2_owner") as connection:
+        # A synthetic direct browser grant must be removed inside the preview.
+        connection.execute("GRANT SELECT ON public.users TO anon")
+        try:
+            assert connection.execute("SELECT has_table_privilege('anon', 'public.users', 'SELECT')").fetchone() == (True,)
+            connection.execute(draft.read_text(encoding="ascii"))
+            assert connection.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+            assert connection.execute("SELECT has_table_privilege('anon', 'public.users', 'SELECT')").fetchone() == (True,)
+        finally:
+            connection.rollback()
+            connection.execute("REVOKE SELECT ON public.users FROM anon")
+    with runtime.app_context():
+        assert db.session.execute(text("SELECT public.phase2_approval_ready()")).scalar_one()
 
 
 def journal_details(owner, payment_id):
@@ -236,7 +319,8 @@ def test_tiny_payments_use_exact_nonzero_lines(migrated_postgres, amount, expect
 
 @pytest.mark.parametrize("stage", [
     "INSERT INTO ledger_accounts", "INSERT INTO payment_events", "INSERT INTO admin_audit_events",
-    "INSERT INTO ledger_transactions", "INSERT INTO ledger_lines", "SELECT public.seal_ledger_transaction", "commit",
+    "INSERT INTO ledger_transactions", "INSERT INTO ledger_lines", "SELECT public.seal_ledger_transaction",
+    "commit",
 ])
 def test_all_approval_stages_roll_back_together(migrated_postgres, stage):
     owner, runtime, _, _, _ = migrated_postgres
@@ -302,6 +386,59 @@ def test_concurrent_approvals_and_account_creation(migrated_postgres):
     with owner.app_context():
         assert LedgerAccount.query.filter_by(provider_id=identities[1], kind="provider_pending").count() == 1
         assert LedgerTransaction.query.filter(LedgerTransaction.payment_id.in_((first, second))).count() == 2
+
+
+def test_concurrent_payouts_cannot_overdraw_one_booking(migrated_postgres):
+    owner, runtime, identities, _, _ = migrated_postgres
+    admin = identities[2]
+    payment_id = seed_payment(owner, identities)
+    assert approve(runtime, admin, payment_id).status_code == 200
+    with owner.app_context():
+        db.session.get(Payment, payment_id).appointment.status = "completed"
+        db.session.commit()
+    with runtime.app_context():
+        role = db.session.execute(text("""
+            SELECT current_user, rolsuper, rolbypassrls,
+                   pg_has_role(current_user, 'learn2play_financial_runtime', 'member')
+            FROM pg_roles WHERE rolname = current_user
+        """)).one()
+        assert tuple(role) == ("phase2_flask", False, False, True)
+
+    start = Barrier(2, timeout=10)
+    first, second = [
+        {"request_id": str(uuid4()), "amount": "6000", "reference": uuid4().hex,
+         "destination": "Wallet ending 1234", "paid_at": "2025-01-01T10:00:00+08:00"}
+        for _ in range(2)
+    ]
+
+    def payout(fields, barrier=None):
+        client = runtime.test_client()
+        with client.session_transaction() as session:
+            session["_user_id"] = str(admin)
+            session["_fresh"] = True
+        if barrier:
+            barrier.wait()
+        return client.post(f"/admin/payments/{payment_id}/finance/payout_recorded", data=fields)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        racing = [pool.submit(payout, fields, start) for fields in (first, second)]
+        results = [future.result(timeout=30) for future in racing]
+    assert sorted(response.status_code for response in results) == [303, 409]
+    assert "exceeds the payable earnings" in next(r for r in results if r.status_code == 409).get_data(as_text=True)
+    winner = (first, second)[next(i for i, response in enumerate(results) if response.status_code == 303)]
+    assert payout(winner).status_code == 303
+    assert payout({**winner, "amount": "1"}).status_code == 409
+    with runtime.app_context():
+        payment = db.session.get(Payment, payment_id)
+        history = events(payment_id)
+        assert len(history) == 1 and history[0].after["reference"] == winner["reference"]
+        original = allocation(payment, payment.appointment)
+        payout_entry = LedgerTransaction.query.filter_by(payment_id=payment_id, kind="settlement").one()
+        assert payout_entry.sealed and payout_entry.original_transaction_id == original.id
+        assert payout_entry.admin_audit_id == history[0].id
+        assert sorted(line.centavos for line in LedgerLine.query.filter_by(transaction_id=payout_entry.id)) == [-6000, 6000]
+        totals = balances(original, payment.appointment, history)
+        assert (totals["payable"], totals["paid"]) == (3878, 6000)
 
 
 def test_authorization_switch_and_resubmitted_proof(migrated_postgres, monkeypatch):

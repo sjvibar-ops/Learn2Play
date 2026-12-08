@@ -17,6 +17,11 @@
 
 
     <main class="sessions-page">
+        <p id="sessionActionStatus" role="status" aria-atomic="true"></p>
+        <div id="sessionLoadError" hidden>
+            <p role="status">My Sessions could not be refreshed. Any bookings shown may be out of date.</p>
+            <button type="button" id="retrySessions" class="session-action">Try again</button>
+        </div>
         <a class="back-dashboard-btn sessions-back" href="{{ url_for('main.dashboard') }}">&larr; Back to dashboard</a>
 
         <!-- ================= STUDENT VIEW ================= -->
@@ -33,9 +38,8 @@
             <!-- Summary Cards (Reset to 0) -->
             <section class="session-summary" aria-label="Session summary">
                 <div class="session-summary-card">
-                    <span class="session-summary-label">Upcoming sessions</span>
+                    <span class="session-summary-label">Upcoming and attendance due</span>
                     <strong id="upcomingCount">0</strong>
-                    <small>sessions scheduled</small>
                 </div>
                 <div class="session-summary-card">
                     <span class="session-summary-label">This week</span>
@@ -59,7 +63,7 @@
                     </div>
                     <div class="session-controls">
                         <div class="session-tabs" role="tablist" aria-label="Filter sessions">
-                            <button class="session-tab active" type="button" data-status="upcoming" role="tab" aria-selected="true">All upcoming <span data-filter-count="upcoming">0</span></button>
+                            <button class="session-tab active" type="button" data-status="upcoming" role="tab" aria-selected="true">Upcoming and attendance due <span data-filter-count="upcoming">0</span></button>
                             <button class="session-tab" type="button" data-status="today" role="tab" aria-selected="false">Today <span data-filter-count="today">0</span></button>
                             <button class="session-tab" type="button" data-status="this-week" role="tab" aria-selected="false">This week <span data-filter-count="this-week">0</span></button>
                             <button class="session-tab" type="button" data-status="past" role="tab" aria-selected="false">Past</button>
@@ -90,14 +94,14 @@
                     <ol class="session-guide-steps">
                         <li><span>1</span><div><strong>Check your booking</strong><small>Pending requests are waiting for the educator to respond.</small></div></li>
                         <li><span>2</span><div><strong>Prepare a topic</strong><small>Keep your questions or goals ready for the session.</small></div></li>
-                        <li><span>3</span><div><strong>Join when confirmed</strong><small>The join button appears for confirmed sessions.</small></div></li>
+                        <li><span>3</span><div><strong>Join when confirmed</strong><small>Join from 10 minutes before the session starts, once any required payment is verified.</small></div></li>
                     </ol>
                     <a class="session-guide-link" href="{{ url_for('main.help') }}">Need help? Visit Help <span aria-hidden="true">→</span></a>
                 </section>
                 <section class="session-guide-card session-status-guide">
                     <h2>Booking status</h2>
                     <p><span class="guide-status-dot pending"></span><strong>Pending</strong><small>Waiting for educator response</small></p>
-                    <p><span class="guide-status-dot confirmed"></span><strong>Accepted</strong><small>Confirmed and ready to attend</small></p>
+                    <p><span class="guide-status-dot confirmed"></span><strong>Accepted</strong><small>Your educator accepted. Check payment and join status on the booking.</small></p>
                     <p><span class="guide-status-dot finished"></span><strong>Completed</strong><small>Session has finished</small></p>
                 </section>
             </aside>
@@ -127,9 +131,9 @@
                     <small>sessions this week</small>
                 </div>
                 <div class="session-summary-card mentor-summary-card">
-                    <span class="session-summary-label">This month</span>
-                    <strong>₱0</strong>
-                    <small>estimated earnings</small>
+                    <span class="session-summary-label">Provider earnings</span>
+                    <a href="{{ url_for('payments.provider_earnings') }}">View earnings and payouts</a>
+                    <small>Check payable balances and financial holds</small>
                 </div>
             </section>
 
@@ -156,8 +160,8 @@
                 <section class="sessions-panel settings-panel" aria-labelledby="mentor-upcoming-heading">
                     <div class="sessions-panel-heading">
                         <div>
-                            <h2 id="mentor-upcoming-heading">Upcoming sessions</h2>
-                            <p>Your next learner appointments.</p>
+                            <h2 id="mentor-upcoming-heading">Upcoming sessions and attendance</h2>
+                            <p>Join upcoming appointments and confirm attendance after they end.</p>
                         </div>
                     </div>
 
@@ -167,6 +171,10 @@
                             <p style="color: var(--txt3); font-size: 13px;">No upcoming sessions scheduled.</p>
                         </div>
                     </div>
+                </section>
+                <section class="sessions-panel settings-panel" aria-labelledby="mentor-outcomes-heading">
+                    <div class="sessions-panel-heading"><h2 id="mentor-outcomes-heading">Recent booking outcomes</h2></div>
+                    <div class="mentor-upcoming-list" id="mentorOutcomeList"></div>
                 </section>
             </div>
         </div>

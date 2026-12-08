@@ -38,12 +38,14 @@ from werkzeug.utils import secure_filename
 if __package__:
     from .admin_audit import AuditAction, AuditReason, AuditTarget, record_admin_event
     from .extensions import db
+    from .provider_finance import public_reconciliation
     from .reconciliation import ReconciliationError, lock_booking_end, end_booking, text_field
     from .scheduling import lock_schedules, overlaps, participant_bookings, reservation_errors
     from .models import Appointment, Credential, MentorAvailability, MentorUnavailableDate, Message, Report, RoleApplication, RoleApplicationHistory, User, XpEvent, AttendanceEvent, utcnow
 else:
     from admin_audit import AuditAction, AuditReason, AuditTarget, record_admin_event
     from extensions import db
+    from provider_finance import public_reconciliation
     from reconciliation import ReconciliationError, lock_booking_end, end_booking, text_field
     from scheduling import lock_schedules, overlaps, participant_bookings, reservation_errors
     from models import Appointment, Credential, MentorAvailability, MentorUnavailableDate, Message, Report, RoleApplication, RoleApplicationHistory, User, XpEvent, AttendanceEvent, utcnow
@@ -93,12 +95,31 @@ class JaasConfigurationError(Exception):
     """Raised when server-side JaaS credentials are missing or unusable."""
 
 
-def create_jaas_participant_token(appointment, participant):
-    """Create a short-lived token scoped to one participant and one booking room."""
+class JaasMeetingEndedError(Exception):
+    """Raised when a usable meeting token cannot be issued before the cutoff."""
+
+
+JAAS_EARLY_JOIN_WINDOW = timedelta(minutes=10)
+JAAS_MEETING_ENDED_MESSAGE = "The scheduled meeting has ended."
+JAAS_UNAVAILABLE_MESSAGE = "Video meetings are temporarily unavailable. Please contact support."
+
+
+def jaas_join_window(appointment):
+    start, duration = appointment.start_time, appointment.duration_minutes
+    # Appointment.start_time is stored as naive UTC.
+    if not isinstance(start, datetime) or start.tzinfo is not None or type(duration) is not int or duration <= 0:
+        return None
+    try:
+        return start - JAAS_EARLY_JOIN_WINDOW, start + timedelta(minutes=duration)
+    except OverflowError:
+        return None
+
+
+def jaas_signing_settings():
     app_id = current_app.config.get("JAAS_APP_ID", "").strip()
     configured_key_id = current_app.config.get("JAAS_API_KEY_ID", "").strip()
     private_key = current_app.config.get("JAAS_PRIVATE_KEY", "")
-    if not app_id or not configured_key_id or not private_key:
+    if not app_id or not configured_key_id or not private_key.strip():
         raise JaasConfigurationError
 
     # JaaS kid is AppID/key-id. Accept either its complete form or the key-id
@@ -110,10 +131,20 @@ def create_jaas_participant_token(appointment, participant):
         kid = key_prefix + configured_key_id
     else:
         raise JaasConfigurationError
+    return app_id, kid, private_key
+
+
+def create_jaas_participant_token(appointment, participant, now, scheduled_end):
+    """Create a short-lived token scoped to one participant and one booking room."""
+    app_id, kid, private_key = jaas_signing_settings()
     if not appointment.meeting_room or not participant.display_name:
         raise JaasConfigurationError
 
-    now = datetime.now(timezone.utc)
+    now = now.replace(tzinfo=timezone.utc)
+    scheduled_end = scheduled_end.replace(tzinfo=timezone.utc)
+    expires_at = int(min(now + timedelta(minutes=10), scheduled_end).timestamp())
+    if now.timestamp() >= expires_at:
+        raise JaasMeetingEndedError
     is_provider = participant.id == appointment.provider_id
     claims = {
         "aud": "jitsi",
@@ -121,7 +152,7 @@ def create_jaas_participant_token(appointment, participant):
         "sub": app_id,
         "room": appointment.meeting_room,
         "nbf": int(now.timestamp()) - 10,
-        "exp": int(now.timestamp()) + 600,
+        "exp": expires_at,
         "context": {
             "user": {
                 "id": str(participant.id),
@@ -138,7 +169,7 @@ def create_jaas_participant_token(appointment, participant):
         },
     }
     try:
-        return jwt.encode(
+        token = jwt.encode(
             claims,
             private_key,
             algorithm="RS256",
@@ -147,6 +178,9 @@ def create_jaas_participant_token(appointment, participant):
     except Exception:
         # Avoid propagating crypto-library details, which can include key data.
         raise JaasConfigurationError from None
+    if utcnow().replace(tzinfo=timezone.utc).timestamp() >= expires_at:
+        raise JaasMeetingEndedError
+    return token
 
 FILE_SIGNATURES = {
     "pdf": (b"%PDF-",),
@@ -334,7 +368,7 @@ def cleanup_avatar_object(object_path):
     try:
         avatars_bucket().remove([object_path])
     except Exception:
-        current_app.logger.exception("Failed to remove avatar object from Supabase Storage: %s", object_path)
+        current_app.logger.warning("Avatar cleanup failed; Storage details suppressed.")
 
 
 def public_avatar_object_path(url):
@@ -1302,7 +1336,7 @@ def upload_avatar():
             },
         )
     except Exception as e:
-        current_app.logger.exception("Supabase avatar upload failed")
+        current_app.logger.warning("Avatar upload failed; Storage details suppressed.")
         err_str = str(e).lower()
         if "bucket not found" in err_str or "not found" in err_str:
             return error("Avatar storage bucket is not available. Please ensure the 'avatars' bucket is created in Supabase.", 503)
@@ -1324,7 +1358,7 @@ def upload_avatar():
     except Exception:
         # 3. If DB commit fails, rollback and remove new object from Supabase to prevent orphans
         db.session.rollback()
-        current_app.logger.exception("Database commit failed after avatar upload; removing uploaded object")
+        current_app.logger.warning("Avatar update could not be committed; attempting uploaded object cleanup.")
         cleanup_avatar_object(stored_path)
         return error("Failed to update profile picture in database.", 500)
 
@@ -1442,24 +1476,15 @@ def export_user_data():
 
     response = jsonify(payload)
     response.headers["Content-Disposition"] = "attachment; filename=learn2play_data.json"
+    response.headers["Cache-Control"] = "no-store, private"
+    response.headers["X-Content-Type-Options"] = "nosniff"
     return response
 
 
 @main.route("/api/account/deactivate", methods=["POST"])
 @login_required
 def deactivate_account():
-    try:
-        current_user.is_active = False
-        db.session.commit()
-        logout_user()
-        return jsonify({
-            "ok": True,
-            "message": "Account deactivated.",
-            "redirect": url_for("main.auth_page"),
-        })
-    except Exception:
-        db.session.rollback()
-        return error("Failed to deactivate account.", 500)
+    return error("Request an account closure review through Support. No account change was made.", 409)
 
 
 # ---------- Provider Schedule API (Requirement 4) ----------
@@ -1694,6 +1719,7 @@ def list_my_bookings():
     rows = Appointment.query.filter(
         (Appointment.student_id == current_user.id) | (Appointment.provider_id == current_user.id)
     ).order_by(Appointment.start_time.asc()).all()
+    now = utcnow()
     return jsonify({"ok": True, "bookings": [{
         "id": a.id, "student_id": a.student_id, "provider_id": a.provider_id,
         "student": a.student.display_name if a.student else "Student",
@@ -1706,15 +1732,16 @@ def list_my_bookings():
         "attendance_resolution": a.attendance_resolution,
         "attendance_resolution_reason": a.attendance_resolution_reason,
         "xp_awarded": XpEvent.query.filter_by(appointment_id=a.id).first() is not None,
-        "start_time": a.start_time.replace(tzinfo=timezone.utc).isoformat(),
-        "formatted": format_dt_pht(a.start_time), "duration": a.duration_minutes,
+        "start_time": a.start_time.replace(tzinfo=timezone.utc).isoformat() if a.start_time else None,
+        "formatted": format_dt_pht(a.start_time) if a.start_time else "Schedule unavailable",
+        "duration": a.duration_minutes, "jaas_join": jaas_join_status(a, now),
         "price": float(a.price) if a.price is not None else None, "notes": a.notes or "",
         "payment_status": a.payment.status if a.payment and (a.student_id == current_user.id or current_user.is_admin) else None,
         "payment_reference": a.payment.reference if a.payment and (a.student_id == current_user.id or current_user.is_admin) else None,
+        "payment_required": a.payment_required,
         "payment_satisfied": a.payment_satisfied,
         "payment_url": url_for("payments.student_payment", booking_id=a.id) if a.payment and (a.student_id == current_user.id or current_user.is_admin) else None,
-        "reconciliation_state": a.payment.reconciliation_state if a.payment and (a.student_id == current_user.id or current_user.is_admin) else None,
-        "reconciliation_explanation": a.payment.reconciliation_explanation if a.payment and (a.student_id == current_user.id or current_user.is_admin) else None,
+        **public_reconciliation(a.payment if a.student_id == current_user.id or current_user.is_admin else None),
         "ended_at": a.ended_at.isoformat() if a.ended_at else None,
         "ending_reason": a.ending_reason,
         "meeting_room": bool(a.meeting_room)
@@ -1755,6 +1782,7 @@ def update_booking(booking_id, action):
         appt = Appointment.query.filter_by(id=booking_id).populate_existing().with_for_update().first()
     if not appt:
         return error("Booking not found.", 404)
+    previous_status = appt.status
     if action in ("accept", "reject"):
         if action == "accept" and not provider_approved_for_role(current_user, appt.role):
             return error("You are not approved for this booking role.", 403)
@@ -1826,6 +1854,7 @@ def admin_end_booking(booking_id, action):
                     "cancelled" if action == "cancel" else "rejected", booking_ending_reason())
         db.session.commit()
     except ReconciliationError as exc:
+        db.session.rollback()
         return error(exc.message, exc.status)
     return jsonify(ok=True, status=appt.status, message="Booking ending recorded. No refund was processed.")
 
@@ -1960,23 +1989,44 @@ def weekly_leaderboard_data():
 
 
 
-def meeting_access_error(appt):
-    if not appt or (appt.student_id != current_user.id and appt.provider_id != current_user.id):
-        return error("Session not found.", 404)
-    if appt.provider_id == current_user.id and not provider_approved_for_role(current_user, appt.role):
-        return error("You are not approved for this booking role.", 403)
+def jaas_join_problem(appt, now):
+    if not current_user.is_active or not appt or (appt.student_id != current_user.id and appt.provider_id != current_user.id):
+        return ("Session not found.", 404)
+    if not provider_approved_for_role(appt.provider, appt.role):
+        if appt.provider_id == current_user.id:
+            return "You are not approved for this booking role.", 403
+        return "The assigned educator is unavailable for this video meeting.", 403
     if appt.status not in ("accepted", "scheduled") or not appt.meeting_room:
-        return error("The mentor has not confirmed this session.", 403)
+        return ("This booking does not have an open video meeting.", 403)
+    if appt.attendance_disputed:
+        return ("Video meeting access is paused while attendance is under review.", 403)
     if not appt.payment_satisfied:
-        return error("Payment must be verified before joining.", 403)
+        return ("Payment must be verified before joining.", 403)
+    window = jaas_join_window(appt)
+    if window is None:
+        return "The video meeting schedule is unavailable.", 403
+    opens_at, ends_at = window
+    if now >= ends_at:
+        return JAAS_MEETING_ENDED_MESSAGE, 403
+    if now < opens_at:
+        return "You can join up to 10 minutes before the scheduled start.", 403
+    try:
+        jaas_signing_settings()
+    except JaasConfigurationError:
+        return JAAS_UNAVAILABLE_MESSAGE, 503
+
+
+def jaas_join_status(appointment, now):
+    problem = jaas_join_problem(appointment, now)
+    return {"available": problem is None, "message": problem[0] if problem else None}
 
 
 @main.route("/api/sessions/<int:booking_id>/join", methods=["GET"])
 @login_required
 def join_session(booking_id):
-    problem = meeting_access_error(db.session.get(Appointment, booking_id))
+    problem = jaas_join_problem(db.session.get(Appointment, booking_id), utcnow())
     if problem is not None:
-        return problem
+        return error(*problem)
     return jsonify({"ok": True, "url": url_for("main.meeting_page", booking_id=booking_id)})
 
 
@@ -1984,13 +2034,23 @@ def join_session(booking_id):
 @login_required
 def meeting_page(booking_id):
     appt = db.session.get(Appointment, booking_id)
-    problem = meeting_access_error(appt)
+    problem = jaas_join_problem(appt, utcnow())
     if problem is not None:
-        return problem
+        return error(*problem)
+    # Refresh the booking and related identity/payment state at issuance.
+    db.session.expire_all()
+    appt = db.session.get(Appointment, booking_id)
+    now = utcnow()
+    problem = jaas_join_problem(appt, now)
+    if problem is not None:
+        return error(*problem)
+    _, scheduled_end = jaas_join_window(appt)
     try:
-        participant_token = create_jaas_participant_token(appt, current_user)
+        participant_token = create_jaas_participant_token(appt, current_user, now, scheduled_end)
+    except JaasMeetingEndedError:
+        return error(JAAS_MEETING_ENDED_MESSAGE, 403)
     except JaasConfigurationError:
-        return error("Video meetings are temporarily unavailable. Please contact support.", 503)
+        return error(JAAS_UNAVAILABLE_MESSAGE, 503)
     response = current_app.make_response(render_template(
         "meeting.html",
         jaas_app_id=current_app.config["JAAS_APP_ID"],
@@ -2383,15 +2443,26 @@ def admin_list_reports():
 def admin_review_report(report_id, action):
     if action not in {"reviewed", "dismissed"}:
         return error("Unknown action.", 404)
-    report = db.session.get(Report, report_id)
-    if not report:
-        return error("Report not found.", 404)
-    data = request.get_json(silent=True) or {}
-    report.status = action
-    report.admin_note = str(data.get("note") or "").strip()[:1000] or None
-    report.reviewed_by = current_user.id
-    report.reviewed_at = utcnow()
-    db.session.commit()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("note", ""), str):
+        return error("Provide a valid report review note.", 400)
+    try:
+        updated = Report.query.filter_by(id=report_id, status="open").update({
+            Report.status: action,
+            Report.admin_note: data.get("note", "").strip()[:1000] or None,
+            Report.reviewed_by: current_user.id,
+            Report.reviewed_at: utcnow(),
+        })
+        if not updated:
+            exists = db.session.get(Report, report_id) is not None
+            db.session.rollback()
+            if not exists:
+                return error("Report not found.", 404)
+            return error("This report was already decided. The saved decision was kept.", 409)
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        return error("The report decision could not be confirmed. Refresh the queue before trying again.", 503)
     return jsonify({"ok": True, "message": f"Report marked as {action}."})
 
 

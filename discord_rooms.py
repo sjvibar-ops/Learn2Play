@@ -59,8 +59,45 @@ def eligible(appointment):
     )
 
 
-def room_response(room):
-    return jsonify(ok=True, url=f"https://discord.com/channels/{room.guild_id}/{room.channel_id}")
+def room_identity(room):
+    return room.state, room.guild_id, room.channel_id, room.marker, room.student_discord_id, room.provider_discord_id
+
+
+def deliver_ready_room(booking_id, actor_id, settings, room):
+    snapshot = room_identity(room)
+    _, guild_id, channel_id, marker, student_id, provider_id = snapshot
+    # Do not hold database locks while waiting for Discord.
+    db.session.rollback()
+    if not oauth._is_snowflake(channel_id):
+        return failure("This room needs administrator review.", 409)
+    for identity in (student_id, provider_id):
+        membership = oauth.check_guild_membership(settings, identity)
+        if membership["is_member"] is not True:
+            return failure("Both participants must be confirmed members of the Discord server.", 409,
+                           membership.get("retry_after"))
+    try:
+        result = oauth._bot_api_request("GET", oauth.DISCORD_CHANNEL_URL.format(channel_id=channel_id),
+                                        settings["bot_token"])
+    except oauth.DiscordOAuthError:
+        return failure("Discord could not verify this channel. Try again.", 503)
+    payload = result["payload"] or {}
+    if result["status"] == 429 or result["status"] >= 500:
+        return failure("Discord could not verify this channel. Try again.", 503, result.get("retry_after"))
+    expected = oauth.build_private_voice_overwrites(guild_id, student_id, provider_id)
+    if (result["status"] != 200 or payload.get("id") != channel_id or payload.get("name") != marker
+            or not oauth._channel_matches(payload, guild_id, expected)):
+        return failure("This room needs administrator review.", 409)
+
+    appointment = db.session.get(Appointment, booking_id)
+    current_room = db.session.get(DiscordRoom, booking_id)
+    if (appointment is None or actor_id not in (appointment.student_id, appointment.provider_id)
+            or not eligible(appointment) or current_room is None or room_identity(current_room) != snapshot):
+        return failure("The appointment or room changed. Refresh My Sessions and try again.", 409)
+    links = [db.session.get(DiscordAccount, user_id)
+             for user_id in (appointment.student_id, appointment.provider_id)]
+    if tuple(link.discord_id if link else None for link in links) != (student_id, provider_id):
+        return failure("The linked Discord accounts changed. This room needs administrator review.", 409)
+    return jsonify(ok=True, url=f"https://discord.com/channels/{guild_id}/{channel_id}")
 
 
 def audit(room, actor_id, action):
@@ -95,7 +132,7 @@ def provision(booking_id):
                  or identities != (room.student_discord_id, room.provider_discord_id)):
         return failure("This room needs administrator review.", 409)
     if room and room.state == "ready":
-        return room_response(room)
+        return deliver_ready_room(booking_id, actor_id, settings, room)
     if room and room.state != "failed":
         return failure("An existing room request needs administrator review.", 409)
     marker = "learn2play-" + secrets.token_hex(16)
@@ -135,10 +172,7 @@ def provision(booking_id):
     db.session.commit()
     if not result["ok"]:
         return failure("Discord could not confirm room creation.", 503, result.get("retry_after"))
-    appointment = db.session.get(Appointment, booking_id, populate_existing=True)
-    if not eligible(appointment):
-        return failure("The appointment changed while the room was being created.", 409)
-    return room_response(room)
+    return deliver_ready_room(booking_id, actor_id, settings, room)
 
 
 @rooms.get("/admin/discord/rooms/<int:booking_id>")

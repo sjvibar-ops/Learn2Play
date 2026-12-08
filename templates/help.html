@@ -128,11 +128,11 @@
                         <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
                     </button>
                     <div class="faq-content">
-                        <p>Learn2Play charges a <strong>20% platform commission</strong> from every coaching session booked. The remaining <strong>80% is paid directly to the mentor</strong>.</p>
+                        <p>When a paid session payment is verified and allocated, Learn2Play records a <strong>20% platform share</strong> and an <strong>80% educator share</strong>. Educator earnings become payable after the session is completed and any financial holds are cleared. Payouts are sent externally.</p>
                         <p><em>Example:</em> If you set your hourly lesson rate at ₱300:</p>
                         <ul class="faq-bullet-list">
-                            <li>You receive <strong>₱240</strong> directly into your payout balance.</li>
-                            <li>Learn2Play retains <strong>₱60</strong> to cover platform hosting, security, credential verification, and customer support.</li>
+                            <li><strong>₱240</strong> is allocated to the educator.</li>
+                            <li><strong>₱60</strong> is allocated to the platform.</li>
                         </ul>
                     </div>
                 </div>
@@ -171,14 +171,14 @@
                         <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
                     </button>
                     <div class="faq-content">
-                        <p>After the scheduled end, report a no-show as an attendance dispute from <a href="{{ url_for('main.sessions') if current_user.is_authenticated else url_for('main.auth_page') }}">My Sessions</a>. An administrator reviews the dispute. If you need a different time, contact your provider before cancelling and requesting a new booking. Contact support about any payment on the original booking.</p>
+                        <p>After the scheduled end, report a no-show as an attendance dispute from <a href="{{ url_for('main.sessions') if current_user.is_authenticated else url_for('main.auth_page') }}">My Sessions</a>. An administrator reviews the dispute. If you need a different time, propose a new time in My Sessions. The other participant must accept it. Check Payment History for any recorded payment outcome.</p>
                     </div>
                 </div>
             </div>
 
             <!-- Empty State when searching -->
             <div class="faq-empty-state" id="faqEmptyState" style="display: none;">
-                <p>No answers found matching your search. Try another query or contact our team directly below.</p>
+                <p>No answers found matching your search. Try another query or choose a different category.</p>
             </div>
         </section>
 
@@ -188,42 +188,9 @@
                 <div class="contact-card-text">
                     <span class="pill a">NAGA CITY COMMUNITY SUPPORT</span>
                     <h2>Still have questions or need assistance?</h2>
-                    <p>Have an issue with a mentor verification, session booking, or want to partner with your school or esports team in Naga City? Send our team a message.</p>
+                    <p>Online support contact is currently unavailable. For booking or attendance actions, open <a href="{{ url_for('main.sessions') if current_user.is_authenticated else url_for('main.auth_page') }}">My Sessions</a>.</p>
                 </div>
 
-                <form class="help-contact-form" id="helpContactForm" onsubmit="handleSupportSubmit(event)">
-                    <div class="form-grid-2">
-                        <label class="settings-input-group">
-                            <span class="input-label">Your Name</span>
-                            <input type="text" id="contactName" value="{{ current_user.display_name if current_user.is_authenticated else '' }}" placeholder="Enter your name" required>
-                        </label>
-                        <label class="settings-input-group">
-                            <span class="input-label">Your Email</span>
-                            <input type="email" id="contactEmail" value="{{ current_user.email if current_user.is_authenticated else '' }}" placeholder="name@email.com" required>
-                        </label>
-                    </div>
-
-                    <label class="settings-input-group">
-                        <span class="input-label">Subject / Topic</span>
-                        <select id="contactSubject" class="help-select">
-                            <option value="session">Session Issue or Cancellation</option>
-                            <option value="verification">Teacher / Coach Credential Approval</option>
-                            <option value="payouts">Commission &amp; Payout Questions</option>
-                            <option value="naga_community">Naga City Community &amp; Partnerships</option>
-                            <option value="other">Other Inquiries</option>
-                        </select>
-                    </label>
-
-                    <label class="settings-input-group">
-                        <span class="input-label">Message Details</span>
-                        <textarea id="contactMessage" rows="4" class="help-textarea" placeholder="Describe what you need help with..." required></textarea>
-                    </label>
-
-                    <div class="contact-form-footer">
-                        <span class="contact-status-msg" id="contactStatusMsg"></span>
-                        <button type="submit" class="primary" style="width: auto; padding: 11px 26px;">Send Message</button>
-                    </div>
-                </form>
             </div>
         </section>
     </div>
@@ -289,15 +256,6 @@
             document.getElementById('faqAccordion').scrollIntoView({ behavior: 'smooth' });
         }
 
-        // 5. Contact Form Simulation
-        function handleSupportSubmit(event) {
-            event.preventDefault();
-            const statusMsg = document.getElementById('contactStatusMsg');
-            statusMsg.textContent = "Thank you! Your message has been sent to our Naga City support team.";
-            statusMsg.style.color = "var(--green)";
-            event.target.reset();
-            setTimeout(() => { statusMsg.textContent = ""; }, 6000);
-        }
     </script>
     <script src="{{ url_for('static', filename='js/navbar.js') }}" defer></script>
 </body>

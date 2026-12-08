@@ -559,7 +559,10 @@ def make_signed_google_token(monkeypatch, claim_overrides=None):
     }
 
     if claim_overrides:
-        claims.update(claim_overrides)
+        claims.update({
+            claim: now + value if claim in ("exp", "iat") else value
+            for claim, value in claim_overrides.items()
+        })
 
     return jwt.encode(
         claims,
@@ -574,8 +577,8 @@ def make_signed_google_token(monkeypatch, claim_overrides=None):
     [
         {"iss": "https://example.com"},
         {"aud": "another-google-client"},
-        {"exp": int(time.time()) - 120},
-        {"iat": int(time.time()) + 120},
+        {"exp": -120},
+        {"iat": 120},
         {"azp": "another-google-client"},
     ],
     ids=[
