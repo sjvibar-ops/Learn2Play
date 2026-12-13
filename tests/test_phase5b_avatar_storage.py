@@ -3,10 +3,10 @@ import os
 import unittest
 from unittest.mock import MagicMock, patch
 
-from __init__ import create_app
-from extensions import db
-from models import User
-from routes import (
+from Backend import create_app
+from Backend.extensions import db
+from Backend.database.models import User
+from Backend.routes.routes import (
     AVATARS_BUCKET,
     MAX_AVATAR_BYTES,
     extract_supabase_avatar_path,
@@ -171,7 +171,7 @@ class Phase5BAvatarStorageTests(unittest.TestCase):
         self.assertFalse(data["ok"])
         self.assertIn("does not appear to be a valid", data["message"])
 
-    @patch("routes.avatars_bucket")
+    @patch("Backend.routes.routes.avatars_bucket")
     def test_upload_avatar_success(self, mock_avatars_bucket):
         """Test successful avatar upload to Supabase Storage and DB record update."""
         mock_bucket = MagicMock()
@@ -211,7 +211,7 @@ class Phase5BAvatarStorageTests(unittest.TestCase):
         self.assertTrue(call_kwargs["path"].startswith(f"user_{self.user.id}/"))
         self.assertEqual(call_kwargs["file_options"]["content-type"], "image/jpeg")
 
-    @patch("routes.avatars_bucket")
+    @patch("Backend.routes.routes.avatars_bucket")
     def test_upload_avatar_storage_failure(self, mock_avatars_bucket):
         """Test storage failure preserves original avatar and returns 503."""
         mock_bucket = MagicMock()
@@ -245,7 +245,7 @@ class Phase5BAvatarStorageTests(unittest.TestCase):
         refreshed_user = db.session.get(User, self.user.id)
         self.assertEqual(refreshed_user.profile_picture, original_pic)
 
-    @patch("routes.avatars_bucket")
+    @patch("Backend.routes.routes.avatars_bucket")
     def test_upload_avatar_cleans_up_when_public_url_generation_fails(self, avatars_bucket):
         old_url = f"https://testref.supabase.co/storage/v1/object/public/avatars/user_{self.user.id}/old.jpg"
         self.user.profile_picture = old_url
@@ -267,7 +267,7 @@ class Phase5BAvatarStorageTests(unittest.TestCase):
         bucket.remove.assert_called_once_with([uploaded_path])
         self.assertEqual(db.session.get(User, self.user.id).profile_picture, old_url)
 
-    @patch("routes.avatars_bucket")
+    @patch("Backend.routes.routes.avatars_bucket")
     def test_upload_avatar_rejects_invalid_public_urls(self, avatars_bucket):
         base = "https://testref.supabase.co/storage/v1/object/public"
         old_url = f"{base}/avatars/user_{self.user.id}/old.jpg"
@@ -312,8 +312,8 @@ class Phase5BAvatarStorageTests(unittest.TestCase):
                 bucket.remove.assert_called_once_with([uploaded_path])
                 self.assertEqual(db.session.get(User, self.user.id).profile_picture, old_url)
 
-    @patch("routes.cleanup_avatar_object")
-    @patch("routes.avatars_bucket")
+    @patch("Backend.routes.routes.cleanup_avatar_object")
+    @patch("Backend.routes.routes.avatars_bucket")
     def test_upload_avatar_db_commit_failure_rollback(self, mock_avatars_bucket, mock_cleanup):
         """Test database commit failure rolls back DB and cleans up newly uploaded storage object."""
         mock_bucket = MagicMock()
@@ -331,7 +331,7 @@ class Phase5BAvatarStorageTests(unittest.TestCase):
             sess["_user_id"] = str(self.user.id)
             sess["_fresh"] = True
 
-        with patch("extensions.db.session.commit", side_effect=RuntimeError("DB commit failed")):
+        with patch("Backend.extensions.db.session.commit", side_effect=RuntimeError("DB commit failed")):
             valid_jpg = (io.BytesIO(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01data"), "photo.jpg")
             res = client.post(
                 "/api/profile/avatar",
@@ -352,8 +352,8 @@ class Phase5BAvatarStorageTests(unittest.TestCase):
         refreshed_user = db.session.get(User, self.user.id)
         self.assertEqual(refreshed_user.profile_picture, original_pic)
 
-    @patch("routes.cleanup_avatar_object")
-    @patch("routes.avatars_bucket")
+    @patch("Backend.routes.routes.cleanup_avatar_object")
+    @patch("Backend.routes.routes.avatars_bucket")
     def test_upload_avatar_cleans_up_previous_supabase_avatar(self, mock_avatars_bucket, mock_cleanup):
         """Test that only previous Supabase avatars belonging to the user are cleaned up after commit."""
         old_supabase_url = f"https://testref.supabase.co/storage/v1/object/public/{AVATARS_BUCKET}/user_{self.user.id}/old_avatar.jpg"
@@ -382,7 +382,7 @@ class Phase5BAvatarStorageTests(unittest.TestCase):
         # Cleanup should be invoked on old_avatar.jpg
         mock_cleanup.assert_called_once_with(f"user_{self.user.id}/old_avatar.jpg")
 
-    @patch("routes.avatars_bucket")
+    @patch("Backend.routes.routes.avatars_bucket")
     def test_replacement_uses_shared_public_avatar_url_rules(self, avatars_bucket):
         origin = "https://testref.supabase.co"
         prefix = "/storage/v1/object/public"
@@ -441,8 +441,8 @@ class Phase5BAvatarStorageTests(unittest.TestCase):
                 else:
                     bucket.remove.assert_not_called()
 
-    @patch("routes.cleanup_avatar_object")
-    @patch("routes.avatars_bucket")
+    @patch("Backend.routes.routes.cleanup_avatar_object")
+    @patch("Backend.routes.routes.avatars_bucket")
     def test_upload_avatar_preserves_local_avatar_reference(self, mock_avatars_bucket, mock_cleanup):
         """Test that previous local avatars are NOT cleaned up from Supabase Storage."""
         local_avatar_url = f"/static/uploads/avatars/user_{self.user.id}_legacy.jpg"

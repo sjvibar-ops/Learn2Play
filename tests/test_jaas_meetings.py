@@ -10,9 +10,9 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from flask import g
 
-from __init__ import create_app
-from extensions import db
-from models import Appointment, RoleApplication, User, utcnow
+from Backend import create_app
+from Backend.extensions import db
+from Backend.database.models import Appointment, RoleApplication, User, utcnow
 
 
 class JaasMeetingTests(unittest.TestCase):
@@ -102,7 +102,7 @@ class JaasMeetingTests(unittest.TestCase):
         generated_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
         self.appointment.start_time = generated_at.replace(tzinfo=None)
         db.session.commit()
-        with patch("routes.utcnow", return_value=self.appointment.start_time):
+        with patch("Backend.routes.routes.utcnow", return_value=self.appointment.start_time):
             token = self._meeting_token(self.provider)
         # The fixture uses a fixed clock, so check the signed timestamps explicitly.
         claims = jwt.decode(
@@ -175,10 +175,10 @@ class JaasMeetingTests(unittest.TestCase):
             start = self.appointment.start_time
             opens_at = start - timedelta(minutes=10)
             ends_at = start + timedelta(minutes=self.appointment.duration_minutes)
-            with patch("routes.utcnow", return_value=opens_at - timedelta(seconds=1)):
+            with patch("Backend.routes.routes.utcnow", return_value=opens_at - timedelta(seconds=1)):
                 self.assert_meeting_denied(403, "You can join up to 10 minutes before the scheduled start.")
             for at in (opens_at, ends_at - timedelta(seconds=1)):
-                with self.subTest(at=at), patch("routes.utcnow", return_value=at):
+                with self.subTest(at=at), patch("Backend.routes.routes.utcnow", return_value=at):
                     self.assertEqual(self.client.get(f"/api/sessions/{self.appointment.id}/join").status_code, 200)
                     token = self._meeting_token(participant)
                     claims = jwt.decode(token, self.public_key, algorithms=["RS256"], audience="jitsi",
@@ -186,13 +186,13 @@ class JaasMeetingTests(unittest.TestCase):
                     expected_expiry = min(at + timedelta(minutes=10), ends_at).replace(tzinfo=timezone.utc)
                     self.assertEqual(claims["exp"], int(expected_expiry.timestamp()))
             for at in (ends_at, ends_at + timedelta(seconds=1)):
-                with self.subTest(at=at), patch("routes.utcnow", return_value=at):
+                with self.subTest(at=at), patch("Backend.routes.routes.utcnow", return_value=at):
                     self.assert_meeting_denied(403, "The scheduled meeting has ended.")
 
     def test_token_endpoint_denies_request_that_crosses_end_before_signing(self):
         self._login_as(self.student)
         end = self.appointment.start_time + timedelta(minutes=self.appointment.duration_minutes)
-        with patch("routes.utcnow", side_effect=[end - timedelta(seconds=1), end]), patch("routes.jwt.encode") as sign:
+        with patch("Backend.routes.routes.utcnow", side_effect=[end - timedelta(seconds=1), end]), patch("Backend.routes.routes.jwt.encode") as sign:
             response = self.client.get(f"/sessions/{self.appointment.id}/meeting")
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.get_json()["message"], "The scheduled meeting has ended.")
@@ -204,8 +204,8 @@ class JaasMeetingTests(unittest.TestCase):
         end = self.appointment.start_time + timedelta(minutes=self.appointment.duration_minutes)
         before = end - timedelta(seconds=1)
         with (
-            patch("routes.utcnow", side_effect=[before, before, end]),
-            patch("routes.jwt.encode", return_value="fixture-token") as sign,
+            patch("Backend.routes.routes.utcnow", side_effect=[before, before, end]),
+            patch("Backend.routes.routes.jwt.encode", return_value="fixture-token") as sign,
         ):
             response = self.client.get(f"/sessions/{self.appointment.id}/meeting")
         self.assertEqual(response.status_code, 403)
@@ -251,7 +251,7 @@ class JaasMeetingTests(unittest.TestCase):
     def assert_meeting_denied(self, status, message=None):
         paths = (f"/api/sessions/{self.appointment.id}/join",
                  f"/sessions/{self.appointment.id}/meeting")
-        with patch("routes.create_jaas_participant_token") as signer:
+        with patch("Backend.routes.routes.create_jaas_participant_token") as signer:
             for path in paths:
                 response = self.client.get(path)
                 self.assertEqual(response.status_code, status)
@@ -289,7 +289,7 @@ class JaasMeetingTests(unittest.TestCase):
         self.provider.is_active = False
         db.session.commit()
         self._login_as(self.provider)
-        with patch("routes.create_jaas_participant_token") as signer:
+        with patch("Backend.routes.routes.create_jaas_participant_token") as signer:
             api = self.client.get(f"/api/sessions/{self.appointment.id}/join",
                                   headers={"Accept": "application/json"})
             page = self.client.get(f"/sessions/{self.appointment.id}/meeting")
@@ -314,12 +314,12 @@ class JaasMeetingTests(unittest.TestCase):
         for participant in (self.student, self.provider):
             self._login_as(participant)
             self.assert_meeting_denied(403, "The video meeting schedule is unavailable.")
-        from routes import jaas_join_window
+        from Backend.routes.routes import jaas_join_window
         self.appointment.start_time = None
         self.assertIsNone(jaas_join_window(self.appointment))
 
     def test_state_change_after_first_token_check_prevents_signing(self):
-        from routes import jaas_join_problem
+        from Backend.routes.routes import jaas_join_problem
 
         def cancel_after_check(appointment, now):
             problem = jaas_join_problem(appointment, now)
@@ -332,7 +332,7 @@ class JaasMeetingTests(unittest.TestCase):
             self.appointment.status = "accepted"
             db.session.commit()
             self._login_as(participant)
-            with patch("routes.jaas_join_problem", side_effect=cancel_after_check), patch("routes.jwt.encode") as sign:
+            with patch("Backend.routes.routes.jaas_join_problem", side_effect=cancel_after_check), patch("Backend.routes.routes.jwt.encode") as sign:
                 response = self.client.get(f"/sessions/{self.appointment.id}/meeting")
             self.assertEqual(response.status_code, 403)
             self.assertNotIn(b"participantToken", response.data)
@@ -340,7 +340,7 @@ class JaasMeetingTests(unittest.TestCase):
 
     def test_signing_failure_does_not_expose_details(self):
         self._login_as(self.student)
-        with patch("routes.jwt.encode", side_effect=ValueError("synthetic signing detail")):
+        with patch("Backend.routes.routes.jwt.encode", side_effect=ValueError("synthetic signing detail")):
             response = self.client.get(f"/sessions/{self.appointment.id}/meeting")
         self.assertEqual(response.status_code, 503)
         self.assertNotIn(b"synthetic signing detail", response.data)
@@ -348,11 +348,11 @@ class JaasMeetingTests(unittest.TestCase):
 
     def test_sessions_list_reports_server_video_availability(self):
         self._login_as(self.student)
-        with patch("routes.utcnow", return_value=self.appointment.start_time - timedelta(minutes=11)):
+        with patch("Backend.routes.routes.utcnow", return_value=self.appointment.start_time - timedelta(minutes=11)):
             early = self.client.get("/api/bookings").get_json()["bookings"][0]["jaas_join"]
         self.assertFalse(early["available"])
         self.assertIn("10 minutes", early["message"])
-        with patch("routes.utcnow", return_value=self.appointment.start_time):
+        with patch("Backend.routes.routes.utcnow", return_value=self.appointment.start_time):
             open_now = self.client.get("/api/bookings").get_json()["bookings"][0]["jaas_join"]
         self.assertEqual(open_now, {"available": True, "message": None})
 
@@ -378,7 +378,7 @@ class JaasMeetingTests(unittest.TestCase):
             for participant in (self.student, self.provider):
                 with self.subTest(setting=setting, value=value, participant=participant.id):
                     self._login_as(participant)
-                    with patch.dict(self.app.config, {setting: value}), patch("routes.jwt.encode") as sign:
+                    with patch.dict(self.app.config, {setting: value}), patch("Backend.routes.routes.jwt.encode") as sign:
                         booking = self.client.get("/api/bookings").get_json()["bookings"][0]
                         self.assertEqual(booking["jaas_join"], {"available": False, "message": message})
                         join = self.client.get(f"/api/sessions/{self.appointment.id}/join")

@@ -7,9 +7,9 @@ import subprocess
 from unittest.mock import patch
 
 import pytest
-from __init__ import create_app
-from extensions import db
-from models import Appointment, User, XpEvent
+from Backend import create_app
+from Backend.extensions import db
+from Backend.database.models import Appointment, User, XpEvent
 
 
 @pytest.fixture
@@ -19,7 +19,7 @@ def app():
                           SQLALCHEMY_DATABASE_URI="sqlite://", SQLALCHEMY_ENGINE_OPTIONS={}))
     with app.app_context():
         db.create_all()
-    with patch("routes.datetime", wraps=datetime) as clock:
+    with patch("Backend.routes.routes.datetime", wraps=datetime) as clock:
         clock.now.return_value = datetime(2026, 11, 18, 4, tzinfo=timezone.utc)
         yield app
     with app.app_context():

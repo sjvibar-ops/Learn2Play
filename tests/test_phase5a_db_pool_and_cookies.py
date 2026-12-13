@@ -2,10 +2,10 @@ import os
 import unittest
 from unittest.mock import patch
 
-from config import Config
-from __init__ import create_app
-from extensions import db
-from models import User
+from Backend.config import Config
+from Backend import create_app
+from Backend.extensions import db
+from Backend.database.models import User
 
 
 class Phase5ADatabasePoolingAndCookiesTests(unittest.TestCase):

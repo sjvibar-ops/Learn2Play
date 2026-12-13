@@ -19,3 +19,7 @@ dependencies = [
 
 [tool.vercel.scripts]
 build = "python build.py"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

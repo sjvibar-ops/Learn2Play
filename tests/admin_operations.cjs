@@ -41,7 +41,7 @@ async function reports() {
     querySelector: () => ({content: "test-csrf"}),
     createElement: node,
   };
-  const source = read("templates/admin/reports.html").match(/<script>\s*([\s\S]*?)<\/script>/)[1];
+  const source = read("Frontend/templates/admin/reports.html").match(/<script>\s*([\s\S]*?)<\/script>/)[1];
   runInNewContext(source, {
     document: doc, setTimeout() {},
     fetch: (url, options) => new Promise(resolve => calls.push({url, options, resolve})),
@@ -100,7 +100,7 @@ async function attendance() {
   let handler;
   let requests = 0;
   form.addEventListener = (_, fn) => { handler = fn; };
-  runInNewContext(read("static/js/attendance-admin.js"), {
+  runInNewContext(read("Frontend/static/js/attendance-admin.js"), {
     document: {
       getElementById: () => feedback, querySelectorAll: () => [form],
       querySelector: () => ({content: "fixture-csrf"}),

@@ -3,9 +3,9 @@ import pytest
 from flask_migrate import upgrade
 from sqlalchemy.exc import IntegrityError
 
-from __init__ import create_app
-from extensions import db
-from models import SocialAccount, User
+from Backend import create_app
+from Backend.extensions import db
+from Backend.database.models import SocialAccount, User
 
 
 PASSWORD = "DisposableSocialTest1"

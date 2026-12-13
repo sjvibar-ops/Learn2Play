@@ -234,7 +234,7 @@ Invoke-WithSecurePreviewDatabase {
         } "Pre-stamp check failed; stopping before stamp."
 
         Invoke-CheckedNativeCommand {
-            & $pythonExe -m flask --app app db stamp base
+            & $pythonExe -m flask --app wsgi:app db stamp base
         } "Stamp command failed; stopping before upgrade."
 
         Invoke-CheckedNativeCommand {
@@ -242,7 +242,7 @@ Invoke-WithSecurePreviewDatabase {
         } "Post-stamp check failed; stopping before upgrade."
 
         Invoke-CheckedNativeCommand {
-            & $pythonExe -m flask --app app db upgrade
+            & $pythonExe -m flask --app wsgi:app db upgrade
         } "Upgrade command failed."
 
         Invoke-CheckedNativeCommand {

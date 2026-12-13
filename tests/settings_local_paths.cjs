@@ -3,7 +3,7 @@ const {readFileSync} = require("node:fs");
 const {join} = require("node:path");
 const {runInNewContext} = require("node:vm");
 
-const source = readFileSync(join(__dirname, "../static/js/settings.js"), "utf8");
+const source = readFileSync(join(__dirname, "../Frontend/static/js/settings.js"), "utf8");
 const code = source.slice(source.indexOf("(function setupPathActivation"), source.indexOf("// ---------- 1. Tab"));
 const email = "learner@example.test";
 const prefKey = "l2_participation_" + encodeURIComponent(email);

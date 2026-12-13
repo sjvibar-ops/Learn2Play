@@ -5,7 +5,7 @@ services:
     region: singapore
     plan: free
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn -w 2 --timeout 60 -b 0.0.0.0:$PORT wsgi:app
+    startCommand: gunicorn -c gunicorn.conf.py -w 2 --timeout 60 -b 0.0.0.0:$PORT wsgi:app
     healthCheckPath: /healthz
     envVars:
       - key: APP_ENV

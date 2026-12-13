@@ -17,10 +17,10 @@ from unittest.mock import patch
 
 import psycopg
 from sqlalchemy import event
-from __init__ import create_app
-from extensions import db
-from models import Appointment, User, XpEvent, utcnow
-import attendance
+from Backend import create_app
+from Backend.extensions import db
+from Backend.database.models import Appointment, User, XpEvent, utcnow
+from Backend.sessions import attendance
 
 
 class RehearsalIdentityError(RuntimeError):
@@ -186,7 +186,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
         # lock paths. The migrated Phase 2 suite exercises the real journal.
         if self._testMethodName != "runTest":
             for name, value in (("approval_ready", True), ("approval_complete", False), ("post_initial_allocation", None)):
-                substitute = patch(f"payments.{name}", return_value=value)
+                substitute = patch(f"Backend.finance.payments.{name}", return_value=value)
                 substitute.start()
                 self.addCleanup(substitute.stop)
 
@@ -239,7 +239,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
         def work(key,uid,action):
             try: results[key]=self.call(uid,action).status_code
             except Exception as exc: failures.append(type(exc).__name__)
-        with patch('attendance.audit',side_effect=audit):
+        with patch('Backend.sessions.attendance.audit',side_effect=audit):
             first=threading.Thread(target=work,args=('first',first_actor,first_action))
             second=threading.Thread(target=work,args=('second',second_actor,second_action))
             first.start()
@@ -278,7 +278,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
 
     def conflicting_transfer_fixture(self):
         from decimal import Decimal
-        from payments import new_payment
+        from Backend.finance.payments import new_payment
         with self.app.app_context():
             admins=[User(display_name='Review Admin '+str(i),email=f'admin{i}@example.test',password_hash='test',is_admin=True) for i in range(2)]
             db.session.add_all(admins)
@@ -307,7 +307,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
         return client.post(f'/api/admin/payments/{payment_id}/approve',json={'confirmed':True,'expected_revision':0})
 
     def test_two_admins_cannot_approve_unresolved_duplicate_claims(self):
-        from models import Payment
+        from Backend.database.models import Payment
         admins,payment_ids=self.conflicting_transfer_fixture()
         barrier=threading.Barrier(2)
         results=[]
@@ -328,7 +328,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
             self.assertEqual(Payment.query.filter_by(status='SUBMITTED').count(),2)
 
     def test_unique_index_serializes_concurrent_reviews_even_with_stale_prechecks(self):
-        from models import Payment
+        from Backend.database.models import Payment
         admins,payment_ids=self.conflicting_transfer_fixture()
         barrier=threading.Barrier(2)
         results=[]
@@ -341,7 +341,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
         def review(index):
             try:results.append(self.review_transfer(admins[index],payment_ids[index]).status_code)
             except Exception as exc:failures.append(type(exc).__name__)
-        with patch('payments.transfer_claims',side_effect=stale_check):
+        with patch('Backend.finance.payments.transfer_claims',side_effect=stale_check):
             threads=[threading.Thread(target=review,args=(index,)) for index in range(2)]
             for thread in threads:thread.start()
             for thread in threads:thread.join(timeout=20)
@@ -354,14 +354,14 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
             self.assertIsNone(losing.reviewed_by)
             self.assertIsNone(losing.reviewed_at)
             self.assertFalse(losing.appointment.payment_satisfied)
-            from models import PaymentEvent
+            from Backend.database.models import PaymentEvent
             self.assertEqual(PaymentEvent.query.filter_by(payment_id=losing.id).count(), 0)
             self.assertEqual(PaymentEvent.query.filter_by(event_type="VERIFIED").count(), 1)
 
 
     def booking_resources(self, cross_role=False):
         from decimal import Decimal
-        from models import MentorAvailability
+        from Backend.database.models import MentorAvailability
         with self.app.app_context():
             other_student=User(display_name='Other Learner',email='other-learner@example.test',password_hash='test')
             other_provider=User(display_name='Other Coach',email='other-coach@example.test',password_hash='test',roles_json='["coach"]',coaching_rate=Decimal('100.00'))
@@ -388,7 +388,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
         return client.post('/api/bookings',json={'mentor_id':provider_id,'role':'coach','date':self.booking_day.isoformat(),'time':hour,'topic':'Concurrent reservation test'})
 
     def race_bookings(self, first_args, second_args, shared_schedule=True):
-        import routes
+        from Backend.routes import routes
         real_lock=routes.lock_schedules
         held=threading.Event()
         release=threading.Event()
@@ -414,7 +414,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
                 if key=='second':second_done.set()
         first=threading.Thread(name='reservation-first',target=work,args=('first',first_args))
         second=threading.Thread(name='reservation-second',target=work,args=('second',second_args))
-        with patch('routes.lock_schedules',side_effect=timed_lock):
+        with patch('Backend.routes.routes.lock_schedules',side_effect=timed_lock):
             first.start()
             try:
                 self.assertTrue(held.wait(timeout=5))
@@ -434,7 +434,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
         return results['first'],results['second']
 
     def assert_reservation_counts(self, successes):
-        from models import Payment
+        from Backend.database.models import Payment
         with self.app.app_context():
             rows=Appointment.query.filter_by(topic='Concurrent reservation test').all()
             self.assertEqual(len(rows),successes)
@@ -483,7 +483,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
         self.assert_reservation_counts(1)
 
     def test_repeatable_read_reservations_fail_closed(self):
-        from models import Payment
+        from Backend.database.models import Payment
         self.booking_resources()
         previous_app=self.app
         self.app=create_app(dict(TESTING=True,SECRET_KEY='isolated-isolation-test',WTF_CSRF_ENABLED=False,SQLALCHEMY_DATABASE_URI=self.uri,SQLALCHEMY_ENGINE_OPTIONS={'isolation_level':'REPEATABLE READ'}))
@@ -498,7 +498,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
             with previous_app.app_context():db.engine.dispose()
 
     def receipt_fixture(self):
-        from payments import new_payment
+        from Backend.finance.payments import new_payment
         with self.app.app_context():
             appointment = db.session.get(Appointment, self.aid)
             appointment.payment_required = True
@@ -518,7 +518,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
 
     def test_simultaneous_receipt_uploads_commit_only_one(self):
         from unittest.mock import MagicMock
-        from models import Payment
+        from Backend.database.models import Payment
         self.receipt_fixture()
         barrier = threading.Barrier(2)
         storage = MagicMock()
@@ -532,7 +532,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
                 results.append(self.receipt_request().status_code)
             except Exception as exc:
                 failures.append(repr(exc))
-        with patch("payments.receipts_bucket", return_value=storage):
+        with patch("Backend.finance.payments.receipts_bucket", return_value=storage):
             threads = [threading.Thread(target=work) for _ in range(2)]
             for thread in threads: thread.start()
             for thread in threads: thread.join(timeout=20)
@@ -543,7 +543,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
             payment = Payment.query.one()
             self.assertEqual(payment.status, "SUBMITTED")
             winning_path = payment.receipt_path
-            from models import PaymentEvent
+            from Backend.database.models import PaymentEvent
             self.assertEqual(payment.submission_revision, 1)
             self.assertEqual(PaymentEvent.query.filter_by(payment_id=payment.id, revision=1).count(), 1)
         uploaded = {call.args[0] for call in storage.upload.call_args_list}
@@ -551,7 +551,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
 
     def test_cancellation_is_not_blocked_by_slow_receipt_upload(self):
         from unittest.mock import MagicMock
-        from models import Payment
+        from Backend.database.models import Payment
         self.receipt_fixture()
         uploading, release = threading.Event(), threading.Event()
         storage = MagicMock()
@@ -566,7 +566,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
                 results.append(self.receipt_request().status_code)
             except Exception as exc:
                 failures.append(repr(exc))
-        with patch("payments.receipts_bucket", return_value=storage):
+        with patch("Backend.finance.payments.receipts_bucket", return_value=storage):
             thread = threading.Thread(target=work)
             thread.start()
             try:
@@ -609,7 +609,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
 
     def test_simultaneous_resubmissions_preserve_revision_history(self):
         from unittest.mock import MagicMock
-        from models import Payment, PaymentEvent
+        from Backend.database.models import Payment, PaymentEvent
         self.receipt_fixture()
         storage = MagicMock()
         with self.app.app_context():
@@ -617,7 +617,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
             db.session.add(admin)
             db.session.commit()
             admin_id = admin.id
-        with patch("payments.receipts_bucket", return_value=storage):
+        with patch("Backend.finance.payments.receipts_bucket", return_value=storage):
             self.assertEqual(self.receipt_request().status_code, 200)
             with self.app.app_context():
                 payment_id = Payment.query.one().id
@@ -660,9 +660,9 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
         from unittest.mock import MagicMock
         from sqlalchemy import text
         from sqlalchemy.exc import DBAPIError
-        from models import PaymentEvent
+        from Backend.database.models import PaymentEvent
         self.receipt_fixture()
-        with patch("payments.receipts_bucket", return_value=MagicMock()):
+        with patch("Backend.finance.payments.receipts_bucket", return_value=MagicMock()):
             self.assertEqual(self.receipt_request().status_code, 200)
         with self.app.app_context():
             for statement in ("UPDATE payment_events SET new_status='VERIFIED'", "DELETE FROM payment_events", "TRUNCATE payment_events", "TRUNCATE payments CASCADE"):
@@ -675,9 +675,9 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
 
     def test_concurrent_reviews_of_one_payment_append_one_decision(self):
         from unittest.mock import MagicMock
-        from models import Payment, PaymentEvent
+        from Backend.database.models import Payment, PaymentEvent
         self.receipt_fixture()
-        with patch("payments.receipts_bucket", return_value=MagicMock()):
+        with patch("Backend.finance.payments.receipts_bucket", return_value=MagicMock()):
             self.assertEqual(self.receipt_request().status_code, 200)
         with self.app.app_context():
             admin = User(display_name="Reviewer", email="reviewer@example.test", password_hash="test", is_admin=True)
@@ -709,9 +709,9 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
 
     def reconciliation_case(self):
         from unittest.mock import MagicMock
-        from models import Payment
+        from Backend.database.models import Payment
         self.receipt_fixture()
-        with patch("payments.receipts_bucket", return_value=MagicMock()):
+        with patch("Backend.finance.payments.receipts_bucket", return_value=MagicMock()):
             self.assertEqual(self.receipt_request().status_code, 200)
         with self.app.app_context():
             admins = [User(display_name=f"Financial Recorder {i}", email=f"financial-recorder-{i}@example.test", password_hash="test", is_admin=True) for i in range(2)]
@@ -727,7 +727,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
         return client.post(path, json=data)
 
     def run_financial_lock_race(self, first, second, held_event_type):
-        from payments import record_event
+        from Backend.finance.payments import record_event
         holding, release = threading.Event(), threading.Event()
         results, failures = {}, []
         def audit(*args, **kwargs):
@@ -741,7 +741,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
                 results[key] = self.financial_request(*spec).status_code
             except Exception as exc:
                 failures.append(repr(exc))
-        with patch("payments.record_event", side_effect=audit):
+        with patch("Backend.finance.payments.record_event", side_effect=audit):
             first_thread = threading.Thread(target=work,args=('first',first))
             second_thread = threading.Thread(target=work,args=('second',second))
             first_thread.start()
@@ -759,7 +759,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
         return results
 
     def test_cancellation_wins_waiting_payment_approval_without_financial_history_loss(self):
-        from models import Payment, PaymentEvent
+        from Backend.database.models import Payment, PaymentEvent
         pid, admins = self.reconciliation_case()
         cancel = (self.student,f"/api/bookings/{self.aid}/cancel",{'reason':'Demo participant cancellation'})
         approve = (admins[0],f"/api/admin/payments/{pid}/approve",{'confirmed':True,'expected_revision':1})
@@ -772,7 +772,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
             self.assertEqual(XpEvent.query.count(),0)
 
     def test_approval_wins_then_waiting_cancellation_keeps_verification_and_flags_review(self):
-        from models import Payment
+        from Backend.database.models import Payment
         pid, admins = self.reconciliation_case()
         approve = (admins[0],f"/api/admin/payments/{pid}/approve",{'confirmed':True,'expected_revision':1})
         cancel = (self.student,f"/api/bookings/{self.aid}/cancel",{'reason':'Demo participant cancellation'})
@@ -787,7 +787,7 @@ class PostgresAttendanceConcurrencyTests(unittest.TestCase):
             self.assertEqual(XpEvent.query.count(),0)
 
     def test_concurrent_reconciliation_decisions_accept_only_fresh_authorized_record(self):
-        from models import Payment, PaymentEvent
+        from Backend.database.models import Payment, PaymentEvent
         pid, admins = self.reconciliation_case()
         self.assertEqual(self.financial_request(self.student,f"/api/bookings/{self.aid}/cancel",{'reason':'Demo cancellation'}).status_code,200)
         common = dict(expected_version=1,reason='Demo internal authorized financial decision',

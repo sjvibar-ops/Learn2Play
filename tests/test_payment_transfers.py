@@ -10,9 +10,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.schema import CreateIndex
 from sqlalchemy.dialects import postgresql, sqlite
 
-from extensions import db
-from models import Appointment, Payment, utcnow
-from payments import new_payment
+from Backend.extensions import db
+from Backend.database.models import Appointment, Payment, utcnow
+from Backend.finance.payments import new_payment
 
 
 @pytest.fixture
@@ -141,7 +141,7 @@ def test_database_conflict_returns_409_and_rolls_back_losing_review(payment_fixt
     assert decide(f,first).status_code==200
     second=submit_claim(f,'tx-6789')
     # Simulate a stale application precheck; the database remains authoritative.
-    with patch('payments.transfer_claims',return_value=[]):
+    with patch('Backend.finance.payments.transfer_claims',return_value=[]):
         result=decide(f,second)
     assert result.status_code==409
     assert 'already verified' in result.json['message']

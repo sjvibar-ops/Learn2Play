@@ -3,10 +3,10 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from flask_migrate import upgrade
 
-import discord_oauth
-from __init__ import create_app
-from extensions import db
-from models import DiscordAccount, User
+from Backend.discord import discord_oauth
+from Backend import create_app
+from Backend.extensions import db
+from Backend.database.models import DiscordAccount, User
 
 
 IDENTITY = "123456789012345678"
@@ -119,7 +119,7 @@ def test_settings_exposes_discord_link_state(linked_app):
 
 
 def test_discord_server_invite_url_validation():
-    from config import validate_discord_server_invite_url
+    from Backend.config import validate_discord_server_invite_url
 
     assert validate_discord_server_invite_url("https://discord.gg/learn2play-test") == "https://discord.gg/learn2play-test"
     assert validate_discord_server_invite_url("https://discord.com/invite/learn2play-test") == "https://discord.com/invite/learn2play-test"

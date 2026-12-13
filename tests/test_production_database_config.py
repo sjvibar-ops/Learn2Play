@@ -62,7 +62,7 @@ from unittest.mock import patch
 from psycopg import Connection
 
 with patch.object(Connection, "connect", side_effect=AssertionError("Unexpected connection")):
-    from extensions import db
+    from Backend.extensions import db
     from wsgi import app
 
     with app.app_context():
@@ -92,7 +92,7 @@ def test_nonproduction_can_start_without_a_database_url(app_env):
     result = start_app(
         """
 from pathlib import Path
-from extensions import db
+from Backend.extensions import db
 from wsgi import app
 
 with app.app_context():

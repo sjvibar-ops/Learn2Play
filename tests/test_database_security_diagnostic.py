@@ -526,7 +526,7 @@ class QueryAndAssessmentTests(unittest.TestCase):
                         self.assertEqual(views,[])
 
     def test_provider_history_and_all_current_models_are_covered(self):
-        tree=ast.parse((ROOT/"models.py").read_text(encoding="utf-8"))
+        tree=ast.parse((ROOT/"Backend/database/models.py").read_text(encoding="utf-8"))
         tables=set()
         for cls in tree.body:
             if isinstance(cls,ast.ClassDef):
@@ -537,6 +537,7 @@ class QueryAndAssessmentTests(unittest.TestCase):
         for table in ("ledger_accounts", "ledger_transactions", "ledger_lines", "admin_audit_events"):
             self.assertEqual(self.tool.REQUIRED_ACCESS[table], "SELECT INSERT")
         self.assertEqual(self.tool.REQUIRED_ACCESS["role_application_history"],"SELECT INSERT")
+        self.assertEqual(self.tool.REQUIRED_ACCESS["social_accounts"], "SELECT INSERT")
         self.assertIn("LEFT JOIN LATERAL",self.tool.QUERIES["default_acl"])
         self.assertIn("explicitly_empty_acl",self.tool.QUERIES["default_acl"])
         for name in ("table_acl","schema_acl","sequence_acl","function_acl"):
@@ -590,10 +591,13 @@ class MigrationSourceTests(unittest.TestCase):
             self.assertIsNone(values.get("depends_on"))
             parent=values["down_revision"]
             revisions[rev]=parent if isinstance(parent,tuple) else (() if parent is None else (parent,))
-        self.assertEqual(len(revisions),21)
+        self.assertEqual(len(revisions),22)
         parents={p for values in revisions.values() for p in values}
         self.assertLessEqual(parents,set(revisions))
-        self.assertEqual(set(revisions)-parents,{"91e7afb630cd"})
+        self.assertEqual(set(revisions)-parents,{"8c5d2e71a903"})
+        self.assertEqual(revisions["8c5d2e71a903"],("7a41e9c2d5b8",))
+        self.assertEqual(revisions["7a41e9c2d5b8"],("6d91c4a8e2f0",))
+        self.assertEqual(revisions["6d91c4a8e2f0"],("83ca40c9f279",))
         self.assertEqual(revisions["db71a6e5c902"],("c83d9f2a71e4",))
         self.assertEqual(revisions["a6d2f9c83b10"],("f4c2a8d91e70",))
         self.assertEqual({rev for rev,parents in revisions.items() if not parents},{"0720c7d1e4ca"})
@@ -604,7 +608,7 @@ class MigrationSourceTests(unittest.TestCase):
             active.add(rev)
             for parent in revisions[rev]:visit(parent)
             active.remove(rev);visited.add(rev)
-        visit("91e7afb630cd")
+        visit("8c5d2e71a903")
         self.assertEqual(visited,set(revisions))
 
     def test_new_migration_is_additive_and_downgrade_refuses_data_loss(self):

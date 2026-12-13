@@ -3,7 +3,7 @@ const {readFileSync} = require("node:fs");
 const {join} = require("node:path");
 const {runInNewContext} = require("node:vm");
 
-const html = readFileSync(join(__dirname, "../templates/admin/verification.html"), "utf8");
+const html = readFileSync(join(__dirname, "../Frontend/templates/admin/verification.html"), "utf8");
 const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)[1];
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const reply = (data, status = 200) => ({status, ok: status < 400, json: async () => data});

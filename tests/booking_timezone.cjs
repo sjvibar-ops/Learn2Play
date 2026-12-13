@@ -19,7 +19,7 @@ function loadDashboard(script, now, bookings, elementIds, tabs = [], options = {
   class FixedDate extends Date {
     static now() { return Date.parse(now); }
   }
-  runInNewContext(readFileSync(join(__dirname, "../static/js", script), "utf8"), {
+  runInNewContext(readFileSync(join(__dirname, "../Frontend/static/js", script), "utf8"), {
     document,
     window: { L2UserId: 42, setInterval() {}, confirm: options.confirm, alert: options.alert },
     Date: FixedDate,
@@ -256,7 +256,7 @@ async function checkBookingRequestReturnsToSessions() {
   get("bookingTopic").value = "Algebra";
   let redirect;
   let request;
-  runInNewContext(readFileSync(join(__dirname, "../static/js/booking.js"), "utf8"), {
+  runInNewContext(readFileSync(join(__dirname, "../Frontend/static/js/booking.js"), "utf8"), {
     document: {getElementById: get, createElement: create, querySelectorAll: () => [],
       querySelector: () => ({content: "fixture-csrf"})},
     window: {setTimeout: callback => callback(), location: {assign: url => { redirect = url; }}},

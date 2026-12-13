@@ -4,9 +4,9 @@ from flask_migrate import upgrade
 from sqlalchemy import text
 from werkzeug.security import generate_password_hash
 
-from __init__ import create_app
-from extensions import db
-from models import RoleApplication, User
+from Backend import create_app
+from Backend.extensions import db
+from Backend.database.models import RoleApplication, User
 
 
 PASSWORD = "LocalFixture1"
@@ -53,7 +53,7 @@ def test_upgrading_old_sqlite_restores_login_and_preserves_account(tmp_path):
         upgrade()
         assert db.session.execute(
             text("SELECT version_num FROM alembic_version")
-        ).scalar_one() == "91e7afb630cd"
+        ).scalar_one() == "8c5d2e71a903"
 
         user = db.session.get(User, 42)
         assert user.check_password(PASSWORD)

@@ -22,7 +22,7 @@ async function scenario(initialStatus) {
   const elements={roleApplicationsList:list,roleApplicationsMessage:message,roleApplicationsRetry:retry,"roleApp-mentor":mentor,"roleApp-coach":coach,"tab-roles":panel};
   const nodes=[]; let getFailure=false, submitted=false, requests=0, pending;
   const app=status=>({status,can_submit:status!=="pending",experience_description:"",links:[],credentials:[],review_note:status==="revision_required"?"<img src=x onerror=alert(1)>":null});
-  const text=readFileSync(join(__dirname,"../static/js/settings.js"),"utf8");
+  const text=readFileSync(join(__dirname,"../Frontend/static/js/settings.js"),"utf8");
   // Execute the actual provider module in isolation from unrelated settings forms.
   const source=text.slice(text.indexOf("// ---------- 9."));
   const events={};

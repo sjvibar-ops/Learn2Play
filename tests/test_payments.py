@@ -6,10 +6,10 @@ from unittest.mock import MagicMock, patch
 
 from PIL import Image
 
-from __init__ import create_app
-from extensions import db
-from models import Appointment, User, Payment, MentorAvailability, LedgerTransaction, PaymentEvent, utcnow
-from payments import new_payment, MAX_RECEIPT_BYTES
+from Backend import create_app
+from Backend.extensions import db
+from Backend.database.models import Appointment, User, Payment, MentorAvailability, LedgerTransaction, PaymentEvent, utcnow
+from Backend.finance.payments import new_payment, MAX_RECEIPT_BYTES
 
 PNG = bytes.fromhex('89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da6364f80f00010501012718e3660000000049454e44ae426082')
 
@@ -37,12 +37,12 @@ class PaymentTests(unittest.TestCase):
         db.session.commit()
         self.client = self.app.test_client()
         self.storage = MagicMock()
-        self.mock = patch('payments.receipts_bucket', return_value=self.storage)
+        self.mock = patch('Backend.finance.payments.receipts_bucket', return_value=self.storage)
         self.mock.start()
         # SQLite regression tests exercise the existing receipt/review paths.
         # Real posting and activation are covered in the migrated PostgreSQL suite.
         for name, value in (("approval_ready", True), ("approval_complete", False), ("post_initial_allocation", None)):
-            substitute = patch(f"payments.{name}", return_value=value)
+            substitute = patch(f"Backend.finance.payments.{name}", return_value=value)
             substitute.start()
             self.addCleanup(substitute.stop)
         self.login(self.student)
@@ -177,7 +177,7 @@ class PaymentTests(unittest.TestCase):
                 self.login(user)
                 expected = 200 if status == 'VERIFIED' else 403
                 self.assertEqual(self.client.get(f'/api/sessions/{self.booking.id}/join').status_code, expected)
-                with patch('routes.create_jaas_participant_token', return_value='test-token') as token:
+                with patch('Backend.routes.routes.create_jaas_participant_token', return_value='test-token') as token:
                     self.assertEqual(self.client.get(f'/sessions/{self.booking.id}/meeting').status_code, expected)
                     self.assertEqual(token.call_count, int(status == 'VERIFIED'))
         self.login(self.other)
@@ -211,7 +211,7 @@ class PaymentTests(unittest.TestCase):
         image = io.BytesIO()
         Image.new('RGB', (2, 2)).save(image, format='JPEG')
         content = image.getvalue()
-        with patch('payments.create_client') as create_client:
+        with patch('Backend.finance.payments.create_client') as create_client:
             storage = create_client.return_value.storage
             storage.get_bucket.return_value = {'public': False}
             download = storage.from_.return_value.download
@@ -246,7 +246,7 @@ class PaymentTests(unittest.TestCase):
         detail_url, qr_url = self.configure_qr()
         self.app.config["PAYMENT_QR_OBJECT"] = "test-qr.PNG"
         content = self.image_bytes("PNG")
-        with patch("payments.create_client") as create_client:
+        with patch("Backend.finance.payments.create_client") as create_client:
             storage = create_client.return_value.storage
             storage.get_bucket.return_value = {"public": False}
             download = storage.from_.return_value.download
@@ -267,7 +267,7 @@ class PaymentTests(unittest.TestCase):
 
     def test_qr_denies_unowned_and_ineligible_requests_before_storage(self):
         detail_url, qr_url = self.configure_qr()
-        with patch('payments.create_client') as create_client:
+        with patch('Backend.finance.payments.create_client') as create_client:
             response = self.app.test_client().get(qr_url)
             self.assertEqual(response.status_code, 302)
             self.assertIn('/auth', response.location)
@@ -304,7 +304,7 @@ class PaymentTests(unittest.TestCase):
                     db.session.commit()
                     return content
 
-                with patch('payments.private_payment_bucket') as bucket:
+                with patch('Backend.finance.payments.private_payment_bucket') as bucket:
                     bucket.return_value.download.side_effect = download
                     response = self.client.get(qr_url)
                     self.assertEqual(response.status_code, 404)
@@ -322,7 +322,7 @@ class PaymentTests(unittest.TestCase):
     def test_qr_demo_and_invalid_configuration_have_no_image_or_storage_access(self):
         detail_url, qr_url = self.configure_qr()
         self.app.config.update(PAYMENT_INSTRUCTIONS='Pay using the configured QR')
-        with patch('payments.create_client') as create_client:
+        with patch('Backend.finance.payments.create_client') as create_client:
             for settings in (
                 {'PAYMENT_DEMO': True, 'PAYMENT_QR_BUCKET': 'test-payment-assets', 'PAYMENT_QR_OBJECT': 'test-qr.jpg'},
                 {'PAYMENT_DEMO': False, 'PAYMENT_QR_BUCKET': '', 'PAYMENT_QR_OBJECT': 'test-qr.jpg'},
@@ -351,7 +351,7 @@ class PaymentTests(unittest.TestCase):
         self.assertIn(b'id="paymentQrImage" hidden', page.data)
         self.assertIn(b'id="paymentQrInstructions" hidden', page.data)
         self.assertIn(b'Payment QR unavailable', page.data)
-        with patch('payments.create_client') as create_client:
+        with patch('Backend.finance.payments.create_client') as create_client:
             storage = create_client.return_value.storage
             storage.get_bucket.return_value = {'public': True}
             response = self.client.get(qr_url)
@@ -370,7 +370,7 @@ class PaymentTests(unittest.TestCase):
     def test_demo_qr_suppression_preserves_synthetic_proof_submission(self):
         detail_url, qr_url = self.configure_qr()
         self.app.config["PAYMENT_DEMO"] = True
-        with patch("payments.create_client") as create_client:
+        with patch("Backend.finance.payments.create_client") as create_client:
             self.assertEqual(self.client.get(qr_url).status_code, 404)
             self.assertIn(b'id="paymentSubmission"', self.client.get(detail_url).data)
             self.assertEqual(self.upload().status_code, 200)
@@ -473,11 +473,11 @@ class PaymentTests(unittest.TestCase):
 
     def test_public_bucket_fails_closed(self):
         self.mock.stop()
-        from payments import receipts_bucket
+        from Backend.finance.payments import receipts_bucket
         try:
             client = MagicMock()
             client.storage.get_bucket.return_value = {'public': True}
-            with patch('payments.create_client', return_value=client):
+            with patch('Backend.finance.payments.create_client', return_value=client):
                 with self.assertRaises(RuntimeError):
                     receipts_bucket()
                 client.storage.from_.assert_not_called()

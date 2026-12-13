@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PRODUCTION = "svziludszaidqtkjrtfr"
 DEVELOPMENT = "pxiwoowpoewxvnsjwfdw"
 FEATURE_TABLES = {
-    "Authentication and profiles": {"users"},
+    "Authentication and profiles": {"users", "social_accounts"},
     "Provider verification": {"role_applications", "credentials", "role_application_history"},
     "Booking, meetings and rescheduling": {
         "appointments", "mentor_availability", "mentor_unavailable_dates", "reschedule_proposals",
@@ -32,6 +32,7 @@ RLS_TABLES = {
     "role_application_history", "payment_events", "attendance_events", "xp_events",
     "ledger_accounts", "ledger_transactions", "ledger_lines", "admin_audit_events",
     "discord_accounts", "discord_rooms", "discord_room_events", "reschedule_proposals",
+    "social_accounts",
 }
 FUNCTIONS = {"phase2_approval_ready", "phase2_allocation_complete", "seal_ledger_transaction"}
 TRIGGERS = {
@@ -235,7 +236,7 @@ def local_schema():
     # Declaration imports only. No create_app, config, or database engine.
     sys.path.insert(0, str(ROOT))
     sys.path.insert(0, str(ROOT / "scripts"))
-    from models import db
+    from Backend.database.models import db
     from sqlalchemy.dialects import postgresql
     from audit_database_security import REQUIRED_ACCESS
     if set(db.metadata.tables) != set(REQUIRED_ACCESS) or set(db.metadata.tables) != set().union(*FEATURE_TABLES.values()):

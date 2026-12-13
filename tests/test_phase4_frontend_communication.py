@@ -6,9 +6,9 @@ import re
 import unittest
 from unittest.mock import patch
 
-from __init__ import create_app
-from extensions import db
-from models import User
+from Backend import create_app
+from Backend.extensions import db
+from Backend.database.models import User
 
 
 class Phase4FrontendCommunicationTests(unittest.TestCase):

@@ -6,9 +6,9 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
-import provider_finance as finance
-from extensions import db
-from models import AdminAuditEvent, Appointment, LedgerAccount, LedgerLine, LedgerTransaction, MentorAvailability, Payment, PaymentEvent, User, utcnow
+from Backend.finance import provider_finance as finance
+from Backend.extensions import db
+from Backend.database.models import AdminAuditEvent, Appointment, LedgerAccount, LedgerLine, LedgerTransaction, MentorAvailability, Payment, PaymentEvent, User, utcnow
 
 
 @pytest.fixture
@@ -239,7 +239,7 @@ def test_participant_attendance_unlocks_full_provider_payout(payment_case):
     meeting_url = f"/sessions/{fixture.booking.id}/meeting"
     join_url = f"/api/sessions/{fixture.booking.id}/join"
     fixture.app.config.update(JAAS_APP_ID="fixture-app", JAAS_API_KEY_ID="fixture-key", JAAS_PRIVATE_KEY="fixture-only")
-    with patch("routes.utcnow", return_value=fixture.booking.start_time), patch("routes.jwt.encode", return_value="synthetic-token"):
+    with patch("Backend.routes.routes.utcnow", return_value=fixture.booking.start_time), patch("Backend.routes.routes.jwt.encode", return_value="synthetic-token"):
         for participant in (fixture.student, fixture.provider):
             fixture.login(participant)
             assert student_client.get(join_url).json["url"] == meeting_url

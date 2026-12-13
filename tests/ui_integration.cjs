@@ -3,7 +3,7 @@ const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { runInNewContext } = require("node:vm");
 
-const source = name => readFileSync(join(__dirname, "../static/js", name), "utf8");
+const source = name => readFileSync(join(__dirname, "../Frontend/static/js", name), "utf8");
 
 function element(dataset = {}) {
   const classes = new Set();

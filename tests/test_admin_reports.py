@@ -1,7 +1,7 @@
 import pytest
 
-from extensions import db
-from models import Report
+from Backend.extensions import db
+from Backend.database.models import Report
 
 
 @pytest.fixture

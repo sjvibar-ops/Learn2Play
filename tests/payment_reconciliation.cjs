@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const {readFileSync} = require("node:fs");
 const {join} = require("node:path");
 const {runInNewContext} = require("node:vm");
-const source = readFileSync(join(__dirname, "../static/js/payments.js"), "utf8");
+const source = readFileSync(join(__dirname, "../Frontend/static/js/payments.js"), "utf8");
 
 function form(dataset, elements) {
   const button = {disabled:false};
@@ -78,7 +78,7 @@ async function learnerSessionsUsePublicRefundStatus() {
     payment_satisfied: true, reconciliation_state: state, reconciliation_explanation: explanation,
   }));
   const list = {innerHTML: "", querySelectorAll: () => []};
-  runInNewContext(readFileSync(join(__dirname, "../static/js/sessions.js"), "utf8"), {
+  runInNewContext(readFileSync(join(__dirname, "../Frontend/static/js/sessions.js"), "utf8"), {
     document: {
       getElementById: id => id === "sessionList" ? list : null,
       querySelector: () => null,
