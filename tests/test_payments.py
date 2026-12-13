@@ -639,6 +639,94 @@ class PaymentTests(unittest.TestCase):
         self.storage.download.side_effect = download
         self.assertEqual(self.client.get(f"/payments/{payment_id}/receipt").status_code, 200)
 
+    def test_admin_can_reject_when_ledger_approval_disabled_without_cancelling_booking(self):
+        self.assertEqual(self.upload().status_code, 200)
+        self.app.config["PAYMENT_LEDGER_APPROVAL_ENABLED"] = False
+        self.login(self.admin)
+        page = self.client.get("/admin/payments")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Financial approval disabled", page.data)
+        self.assertIn(b"PAYMENT_LEDGER_APPROVAL_ENABLED=false", page.data)
+        self.assertIn(b'value="approve" disabled', page.data)
+        self.assertIn(b'value="reject" class="payment-reject-btn">Reject payment</button>', page.data)
+
+        # Short rejection reason (< 5 chars) fails cleanly without changing state
+        too_short = self.review("reject", confirmed=False, reason="abcd")
+        self.assertEqual(too_short.status_code, 400)
+        self.assertIn("5–500", too_short.json["message"])
+        self.assertEqual(self.payment.status, "SUBMITTED")
+
+        # Valid rejection succeeds independently of approval flag and checkbox, preserving accepted booking
+        rejected = self.review("reject", confirmed=False, reason="Valid")
+        self.assertEqual(rejected.status_code, 200)
+        self.assertTrue(rejected.json["ok"])
+        self.assertEqual(self.payment.status, "REJECTED")
+        self.assertEqual(self.payment.rejection_reason, "Valid")
+        self.assertEqual(self.booking.status, "accepted")
+        self.assertEqual(LedgerTransaction.query.count(), 0)
+        self.assertEqual(
+            [e.event_type for e in PaymentEvent.query.filter_by(payment_id=self.payment.id).order_by(PaymentEvent.id)],
+            ["SUBMITTED", "REJECTED"],
+        )
+
+    def test_admin_queue_explains_database_readiness_blocker_when_flag_enabled(self):
+        self.assertEqual(self.upload().status_code, 200)
+        self.app.config["PAYMENT_LEDGER_APPROVAL_ENABLED"] = True
+        self.login(self.admin)
+        with patch("Backend.finance.payments.approval_ready", return_value=False):
+            page = self.client.get("/admin/payments")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Database configuration required", page.data)
+        self.assertIn(b'value="approve" disabled', page.data)
+
+    def test_educator_bookings_expose_coarse_payment_state_without_receipt_secrets(self):
+        # Free booking
+        free_booking = Appointment(
+            provider_id=self.provider.id,
+            student_id=self.student.id,
+            topic="Free Intro",
+            start_time=utcnow() + timedelta(days=3),
+            status="accepted",
+            price=Decimal("0.00"),
+            payment_required=False,
+        )
+        db.session.add(free_booking)
+        db.session.commit()
+
+        self.login(self.provider)
+        rows = {b["id"]: b for b in self.client.get("/api/bookings").json["bookings"]}
+        self.assertEqual(rows[free_booking.id]["educator_payment_state"], "FREE")
+        self.assertEqual(rows[self.booking.id]["educator_payment_state"], "AWAITING_STUDENT")
+        self.assertIsNone(rows[self.booking.id]["payment_status"])
+        self.assertIsNone(rows[self.booking.id]["payment_reference"])
+        self.assertIsNone(rows[self.booking.id]["payment_url"])
+
+        # Student submits -> AWAITING_ADMIN
+        self.login(self.student)
+        self.assertEqual(self.upload().status_code, 200)
+        self.login(self.provider)
+        rows = {b["id"]: b for b in self.client.get("/api/bookings").json["bookings"]}
+        self.assertEqual(rows[self.booking.id]["educator_payment_state"], "AWAITING_ADMIN")
+        self.assertIsNone(rows[self.booking.id]["payment_status"])
+        self.assertIsNone(rows[self.booking.id]["payment_reference"])
+
+        # Admin rejects -> REJECTED
+        self.assertEqual(self.review("reject", confirmed=False, reason="Blurred receipt image").status_code, 200)
+        self.login(self.provider)
+        rows = {b["id"]: b for b in self.client.get("/api/bookings").json["bookings"]}
+        self.assertEqual(rows[self.booking.id]["educator_payment_state"], "REJECTED")
+        self.assertIsNone(rows[self.booking.id]["payment_status"])
+
+        # Student resubmits and admin approves -> VERIFIED
+        self.login(self.student)
+        self.assertEqual(self.upload().status_code, 200)
+        self.assertEqual(self.review().status_code, 200)
+        self.login(self.provider)
+        rows = {b["id"]: b for b in self.client.get("/api/bookings").json["bookings"]}
+        self.assertEqual(rows[self.booking.id]["educator_payment_state"], "VERIFIED")
+        self.assertTrue(rows[self.booking.id]["payment_satisfied"])
+        self.assertIsNone(rows[self.booking.id]["payment_status"])
+
 
 if __name__ == '__main__':
     unittest.main()

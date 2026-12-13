@@ -47,40 +47,140 @@
       setQrState(loading ? "loading" : "error");
     }
   }
-  async function send(form, url, body, json = false) {
+  function clearFeedback(form) {
+    const inline = form?.querySelector?.(".payment-card-feedback");
+    if (inline) {
+      inline.textContent = "";
+      inline.hidden = true;
+      inline.removeAttribute?.("data-tone");
+    }
+    if (feedback) {
+      feedback.textContent = "";
+      feedback.removeAttribute?.("data-tone");
+    }
+  }
+
+  function showFeedback(form, message, tone = "error") {
+    const inline = form?.querySelector?.(".payment-card-feedback");
+    if (inline) {
+      inline.textContent = message;
+      if (inline.dataset) inline.dataset.tone = tone;
+      inline.hidden = false;
+    }
+    if (feedback) {
+      feedback.textContent = message;
+      if (feedback.dataset) feedback.dataset.tone = tone;
+    }
+  }
+
+  async function send(form, url, body, json = false, submitter = null) {
+    if (form.dataset?.submitting === "true") return;
+    if (form.dataset) form.dataset.submitting = "true";
+    form.setAttribute?.("aria-busy", "true");
+    clearFeedback(form);
+
     const buttons = [...form.querySelectorAll("button")];
     const disabledBefore = buttons.map(b => b.disabled);
-    buttons.forEach(b => b.disabled = true);
+    const originalLabel = submitter ? submitter.textContent : null;
+    buttons.forEach(b => { b.disabled = true; });
+    if (submitter && "textContent" in submitter) submitter.textContent = "Submitting…";
+
     try {
-      const headers = {"X-CSRFToken": document.querySelector('meta[name="csrf-token"]').content};
+      const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+      const csrfToken = csrfMeta?.content || "";
+      if (!csrfToken) {
+        throw new Error("Security token is missing. Reload the page and try again.");
+      }
+      const headers = {
+        "X-CSRFToken": csrfToken,
+        "Accept": "application/json",
+      };
       if (json) headers["Content-Type"] = "application/json";
       const response = await fetch(url, {method:"POST", credentials:"same-origin", headers, body});
-      const result = await response.json();
-      if (!response.ok || !result.ok) throw new Error(result.message || "Request failed.");
+      let result = null;
+      if (typeof response.text === "function") {
+        const rawText = await response.text();
+        if (rawText) {
+          try {
+            result = JSON.parse(rawText);
+          } catch {
+            result = null;
+          }
+        }
+      } else if (typeof response.json === "function") {
+        try {
+          result = await response.json();
+        } catch {
+          result = null;
+        }
+      }
+      if (!result || typeof result !== "object") {
+        throw new Error(
+          response.status === 401 || response.status === 403
+            ? "Your administrator session may have expired. Reload the page and sign in again."
+            : `Unexpected server response (HTTP ${response.status}). Reload the page and try again.`
+        );
+      }
+      if (!response.ok || !result.ok) {
+        throw new Error(result.message || `Request failed (HTTP ${response.status}).`);
+      }
       if (result.already_approved) {
-        feedback.textContent = "This receipt revision was already approved. Reload to see the saved decision.";
+        showFeedback(form, "This receipt revision was already approved. Reload to see the saved decision.", "success");
+        buttons.forEach((b, i) => { b.disabled = disabledBefore[i]; });
+        if (submitter && originalLabel !== null) submitter.textContent = originalLabel;
         return;
       }
+      showFeedback(form, result.message || "Decision saved. Refreshing queue…", "success");
       window.location.reload();
-    } catch (error) { feedback.textContent = error.message; buttons.forEach((b, i) => b.disabled = disabledBefore[i]); }
+    } catch (error) {
+      showFeedback(form, error?.message || "Request failed. Please try again.", "error");
+      buttons.forEach((b, i) => { b.disabled = disabledBefore[i]; });
+      if (submitter && originalLabel !== null) submitter.textContent = originalLabel;
+    } finally {
+      if (form.dataset) delete form.dataset.submitting;
+      form.removeAttribute?.("aria-busy");
+    }
   }
+
   document.getElementById("paymentSubmission")?.addEventListener("submit", event => {
     event.preventDefault();
-    const file = event.target.elements.receipt.files[0];
+    const form = event.target;
+    const file = form.elements.receipt?.files?.[0];
     if (file && file.size > 5 * 1024 * 1024) {
-      feedback.textContent = "Receipt must be no larger than 5 MB."; return;
+      showFeedback(form, "Receipt must be no larger than 5 MB.", "error");
+      return;
     }
-    send(event.target, event.target.action, new FormData(event.target));
+    send(form, form.action, new FormData(form), false, event.submitter || null);
   });
+
   document.querySelectorAll(".payment-review").forEach(form => form.addEventListener("submit", event => {
-    event.preventDefault(); const action = event.submitter.value;
-    if (action === "approve" && !form.elements.confirmed.checked) {
-      feedback.textContent = "Check the receiving account records before approving."; return;
+    event.preventDefault();
+    const submitter = event.submitter || form.querySelector?.('button[type="submit"]:focus');
+    const action = submitter?.value;
+    if (action !== "approve" && action !== "reject") {
+      showFeedback(form, "Select Approve payment or Reject payment to submit.", "error");
+      return;
     }
-    const review = {reason: form.elements.reason.value, confirmed: form.elements.confirmed.checked,
-      expected_revision: Number(form.dataset.revision)};
-    send(form, `/api/admin/payments/${form.dataset.id}/${action}`, JSON.stringify(review), true);
+    const confirmed = Boolean(form.elements.confirmed?.checked);
+    const reason = (form.elements.reason?.value || "").trim();
+    if (action === "approve" && !confirmed) {
+      showFeedback(form, "Check the receiving account records before approving.", "error");
+      form.elements.confirmed?.focus?.();
+      return;
+    }
+    if (action === "reject" && (reason.length < 5 || reason.length > 500)) {
+      showFeedback(form, "Enter a meaningful rejection reason of 5–500 characters before rejecting.", "error");
+      form.elements.reason?.focus?.();
+      return;
+    }
+    const review = {
+      reason,
+      confirmed,
+      expected_revision: Number(form.dataset.revision),
+    };
+    send(form, `/api/admin/payments/${form.dataset.id}/${action}`, JSON.stringify(review), true, submitter);
   }));
+
   document.querySelectorAll(".payment-reconciliation-form").forEach(form => form.addEventListener("submit", event => {
     event.preventDefault();
     const fields = form.elements;
@@ -91,11 +191,19 @@
     for (const name of ["independent_check_confirmed", "funds_received_confirmed", "authorized_refund_confirmed", "account_holder_refund_confirmed", "authorized_retention_confirmed"]) {
       data[name] = fields[name].checked;
     }
-    send(form, `/api/admin/payments/${form.dataset.id}/reconcile`, JSON.stringify(data), true);
+    send(form, `/api/admin/payments/${form.dataset.id}/reconcile`, JSON.stringify(data), true, event.submitter || null);
   }));
+
   document.querySelectorAll(".admin-booking-end").forEach(form => form.addEventListener("submit", event => {
     event.preventDefault();
-    if (!event.submitter) return;
-    send(form, `/api/admin/bookings/${form.dataset.bookingId}/${event.submitter.value}`, JSON.stringify({reason: form.elements.reason.value}), true);
+    const submitter = event.submitter || form.querySelector?.('button[type="submit"]:focus');
+    if (!submitter || (submitter.value !== "cancel" && submitter.value !== "reject")) return;
+    const reason = (form.elements.reason?.value || "").trim();
+    if (reason.length < 5 || reason.length > 500) {
+      showFeedback(form, "Enter a booking ending reason of 5–500 characters before ending this booking.", "error");
+      form.elements.reason?.focus?.();
+      return;
+    }
+    send(form, `/api/admin/bookings/${form.dataset.bookingId}/${submitter.value}`, JSON.stringify({reason}), true, submitter);
   }));
 })();

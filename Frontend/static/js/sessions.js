@@ -237,8 +237,8 @@
                 ${own ? option("withdraw", "Withdraw proposal") : (future ? option("accept-time", "Accept new time") : "") + option("reject-time", "Keep current time")}</div>`;
         }
         if (!future) return discordButton;
-        const rejection = rejected ? "<p>Your proposed time was declined. The current schedule stays in place.</p>" : "";
-        return `${discordButton}${rejection}<details class="reschedule-controls"><summary>Propose a new time</summary>
+        const rejection = rejected ? '<p class="reschedule-declined-note">Your proposed time was declined. The current schedule stays in place.</p>' : "";
+        return `${discordButton}${rejection}<details class="reschedule-controls"><summary class="reschedule-summary">Propose a new time</summary>
             <form class="reschedule-form" data-id="${id}">
                 <p>Use Philippine time. The other participant must accept the change.</p>
                 <label>Date <input name="date" type="date" required></label>
@@ -247,8 +247,49 @@
             </form></details>`;
     }
 
+    function educatorPaymentSummary(booking) {
+        const state = booking.educator_payment_state
+            || (booking.payment_required === false ? "FREE" : (booking.payment_satisfied ? "VERIFIED" : "AWAITING_STUDENT"));
+        const map = {
+            AWAITING_STUDENT: {
+                badge: "AWAITING STUDENT PAYMENT",
+                tone: "amber",
+                copy: "The student has not submitted payment proof yet.",
+            },
+            AWAITING_ADMIN: {
+                badge: "AWAITING ADMIN VERIFICATION",
+                tone: "info",
+                copy: "Payment proof has been submitted and is awaiting administrator verification.",
+            },
+            VERIFIED: {
+                badge: "PAYMENT VERIFIED",
+                tone: "green",
+                copy: "Required payment verified.",
+            },
+            REJECTED: {
+                badge: "PAYMENT REJECTED",
+                tone: "red",
+                copy: "The student needs to resubmit payment proof.",
+            },
+            FREE: {
+                badge: "FREE SESSION",
+                tone: "neutral",
+                copy: "No payment is required.",
+            },
+        };
+        return map[state] || map.AWAITING_STUDENT;
+    }
+
     async function loadBookings() {
         const generation = ++bookingsGeneration;
+        const requestList = document.getElementById("mentorRequestList");
+        const upcomingList = document.getElementById("mentorUpcomingList");
+        if (upcomingList && !upcomingList.dataset?.loaded) {
+            upcomingList.setAttribute?.("aria-busy", "true");
+        }
+        if (requestList && !requestList.dataset?.loaded) {
+            requestList.setAttribute?.("aria-busy", "true");
+        }
         try {
             const response = await fetch("/api/bookings", {credentials:"same-origin"});
             const data = await sessionResponse(response, "Could not load bookings.");
@@ -322,28 +363,51 @@
             const awaitingProviderConfirmation = bookings.filter(b => b.provider_id === window.L2UserId
                 && ["accepted", "scheduled"].includes(b.status)
                 && Date.parse(b.start_time) + Number(b.duration || 60) * 60000 <= now);
-            const requestList = document.getElementById("mentorRequestList");
-            const upcomingList = document.getElementById("mentorUpcomingList");
-            if (requestList) requestList.innerHTML = requests.length ? requests.map(b => `<article class="mentor-request-card"><div class="mentor-request-details"><h3>${escapeHtml(b.student)} · ${escapeHtml(b.topic)}</h3><p>${escapeHtml(b.formatted)}</p><span>${escapeHtml(b.notes || "No note provided")}</span></div><div class="mentor-request-actions"><button class="session-action booking-action" data-id="${b.id}" data-action="accept">Accept</button><button class="session-action cancel-session-action booking-action" data-id="${b.id}" data-action="reject">Decline</button></div></article>`).join("") : '<p class="sessions-empty">No pending booking requests.</p>';
+            if (requestList) {
+                requestList.removeAttribute?.("aria-busy");
+                if (requestList.dataset) requestList.dataset.loaded = "true";
+                requestList.innerHTML = requests.length ? requests.map(b => `<article class="mentor-request-card"><div class="mentor-request-details"><h3>${escapeHtml(b.student)} · ${escapeHtml(b.topic)}</h3><p>${escapeHtml(b.formatted)}</p><span>${escapeHtml(b.notes || "No note provided")}</span></div><div class="mentor-request-actions"><button class="session-action booking-action" data-id="${b.id}" data-action="accept">Accept</button><button class="session-action cancel-session-action booking-action" data-id="${b.id}" data-action="reject">Decline</button></div></article>`).join("") : '<p class="sessions-empty">No pending booking requests.</p>';
+            }
             const providerSessions = [...new Map([...upcoming, ...awaitingProviderConfirmation].map(b => [b.id, b])).values()];
-            if (upcomingList) upcomingList.innerHTML = providerSessions.length ? providerSessions.map(b => {
-                const ended = Date.parse(b.start_time) + Number(b.duration || 60) * 60000 <= now;
-                const confirm = b.attendance_closed ? `<span class="attendance-confirmation-note">Attendance closed without XP.</span>` : b.attendance_disputed
-                    ? `<span class="attendance-confirmation-note">Attendance disputed; XP on hold. Contact support.</span>`
-                    : b.payment_satisfied === false ? `<span class="attendance-confirmation-note">Payment pending verification; confirmation and XP are blocked.</span>`
-                    : ended && !b.provider_confirmed
-                    ? `<button class="session-action booking-action" data-id="${b.id}" data-action="complete">Confirm session</button>`
-                    : ended ? `<span class="attendance-confirmation-note">You confirmed - ${b.student_confirmed ? "both confirmed; 50 XP awarded" : "waiting for learner"}</span>`
-                    : videoJoinControl(b);
-                const payment = b.payment_required === true
-                    ? (b.payment_satisfied === true ? "Required payment verified." : "Required payment is awaiting student submission or verification.")
-                    : (b.payment_required === false ? "No payment required." : "");
-                const outcome = b.attendance_resolution === "reopen" ? attendanceOutcome(b) : "";
-                const dispute = ended && !b.attendance_disputed && !b.attendance_closed ? `<button class="session-action booking-action" data-id="${b.id}" data-action="dispute-attendance">Report disagreement</button>` : "";
-                const cancel = Date.parse(b.start_time) > now
-                    ? `<button type="button" class="session-action cancel-booking" data-id="${Number(b.id)}">Cancel booking</button>` : "";
-                return `<article class="mentor-upcoming-item"><div><strong>${escapeHtml(b.student)} · ${escapeHtml(b.topic)}</strong><span>${escapeHtml(b.formatted)}</span></div>${payment ? `<p>${payment}</p>` : ""}${outcome ? `<p>${outcome}</p>` : ""}${confirm}${dispute}${cancel}${coordinationControls(b, proposals[b.id], rejected[b.id], scheduleReady, now)}</article>`;
-            }).join("") : '<p class="sessions-empty">No confirmed sessions scheduled.</p>';
+            if (upcomingList) {
+                upcomingList.removeAttribute?.("aria-busy");
+                if (upcomingList.dataset) upcomingList.dataset.loaded = "true";
+                upcomingList.innerHTML = providerSessions.length ? providerSessions.map(b => {
+                    const ended = Date.parse(b.start_time) + Number(b.duration || 60) * 60000 <= now;
+                    const paymentInfo = educatorPaymentSummary(b);
+                    const durationMins = Number(b.duration) || 60;
+                    const bookingLabel = b.status ? b.status.charAt(0).toUpperCase() + b.status.slice(1) : "Scheduled";
+                    const confirm = b.attendance_closed ? `<span class="attendance-confirmation-note">Attendance closed without XP.</span>` : b.attendance_disputed
+                        ? `<span class="attendance-confirmation-note">Attendance disputed; XP on hold. Contact support.</span>`
+                        : b.payment_satisfied === false ? ""
+                        : ended && !b.provider_confirmed
+                        ? `<button type="button" class="session-action booking-action" data-id="${b.id}" data-action="complete">Confirm session</button>`
+                        : ended ? `<span class="attendance-confirmation-note">You confirmed - ${b.student_confirmed ? "both confirmed; 50 XP awarded" : "waiting for learner"}</span>`
+                        : videoJoinControl(b);
+                    const outcome = b.attendance_resolution === "reopen" ? attendanceOutcome(b) : "";
+                    const dispute = ended && !b.attendance_disputed && !b.attendance_closed ? `<button type="button" class="session-action booking-action" data-id="${b.id}" data-action="dispute-attendance">Report disagreement</button>` : "";
+                    const cancel = Date.parse(b.start_time) > now
+                        ? `<button type="button" class="session-action cancel-booking" data-id="${Number(b.id)}">Cancel booking</button>` : "";
+                    const actionItems = [confirm, dispute, cancel].filter(Boolean).join("");
+                    const reschedule = coordinationControls(b, proposals[b.id], rejected[b.id], scheduleReady, now);
+                    return `<article class="mentor-upcoming-item">
+                        <div class="mentor-upcoming-header">
+                            <div class="mentor-upcoming-title">
+                                <strong>${escapeHtml(b.student)} · ${escapeHtml(b.topic)}</strong>
+                                <span class="mentor-upcoming-schedule">${escapeHtml(b.formatted)} PHT · ${durationMins} minutes</span>
+                            </div>
+                            <div class="mentor-upcoming-badges">
+                                <span class="mentor-booking-badge status-${escapeHtml(b.status)}">${escapeHtml(bookingLabel)}</span>
+                                <span class="mentor-payment-badge tone-${paymentInfo.tone}">${paymentInfo.badge}</span>
+                            </div>
+                        </div>
+                        <p class="mentor-payment-copy tone-${paymentInfo.tone}">${escapeHtml(paymentInfo.copy)}</p>
+                        ${outcome ? `<p class="mentor-session-outcome">${escapeHtml(outcome)}</p>` : ""}
+                        ${actionItems ? `<div class="mentor-upcoming-actions">${actionItems}</div>` : ""}
+                        ${reschedule ? `<div class="mentor-upcoming-reschedule">${reschedule}</div>` : ""}
+                    </article>`;
+                }).join("") : '<div class="sessions-empty-box" style="padding: 24px 12px;"><div class="empty-icon">⏰</div><p>No confirmed sessions scheduled.</p></div>';
+            }
             const outcomeList = document.getElementById("mentorOutcomeList");
             if (outcomeList) {
                 const outcomes = bookings.filter(b => b.provider_id === window.L2UserId
@@ -360,6 +424,9 @@
             document.getElementById("mentorRequestCount")?.replaceChildren(`${requests.length} new`);
         } catch (error) {
             if (generation === bookingsGeneration && loadError) loadError.hidden = false;
+        } finally {
+            requestList?.removeAttribute?.("aria-busy");
+            upcomingList?.removeAttribute?.("aria-busy");
         }
     }
     document.getElementById("retrySessions")?.addEventListener("click", loadBookings);

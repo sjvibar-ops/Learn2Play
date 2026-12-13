@@ -1699,6 +1699,22 @@ def create_booking():
     return jsonify({"ok": True, "payment_url": url_for("payments.student_payment", booking_id=appt.id) if appt.payment_required else None, "booking_id": appt.id, "message": "Booking request sent to the mentor."}), 201
 
 
+def _educator_payment_state(appointment):
+    """Return a coarse, non-confidential payment stage for booking participants."""
+    if not appointment.payment_required:
+        return "FREE"
+    payment = appointment.payment
+    if payment is None or payment.status == "PENDING":
+        return "AWAITING_STUDENT"
+    if payment.status == "SUBMITTED":
+        return "AWAITING_ADMIN"
+    if payment.status == "VERIFIED":
+        return "VERIFIED"
+    if payment.status == "REJECTED":
+        return "REJECTED"
+    return "AWAITING_STUDENT"
+
+
 @main.route("/api/bookings", methods=["GET"])
 @login_required
 def list_my_bookings():
@@ -1726,6 +1742,7 @@ def list_my_bookings():
         "payment_reference": a.payment.reference if a.payment and (a.student_id == current_user.id or current_user.is_admin) else None,
         "payment_required": a.payment_required,
         "payment_satisfied": a.payment_satisfied,
+        "educator_payment_state": _educator_payment_state(a),
         "payment_url": url_for("payments.student_payment", booking_id=a.id) if a.payment and (a.student_id == current_user.id or current_user.is_admin) else None,
         **public_reconciliation(a.payment if a.student_id == current_user.id or current_user.is_admin else None),
         "ended_at": a.ended_at.isoformat() if a.ended_at else None,

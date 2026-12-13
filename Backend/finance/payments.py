@@ -634,6 +634,17 @@ def historical_receipt(payment_id, event_id):
                      download_name="receipt" + Path(path).suffix, as_attachment=True, max_age=0)
 
 
+def _approval_ready_state():
+    if not current_app.config.get("PAYMENT_LEDGER_APPROVAL_ENABLED"):
+        return False
+    try:
+        return bool(approval_ready())
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.warning("Could not verify payment ledger approval readiness.")
+        return False
+
+
 @payments.route("/admin/payments")
 @admin_required
 def admin_payments():
@@ -655,7 +666,8 @@ def admin_payments():
                    if any(claim.status in ("SUBMITTED", "VERIFIED") for claim in duplicate_claims[payment.id])}
     return render_template("payments/admin.html", rows=pagination.items, pagination=pagination,
                            status=status, format_dt=format_dt_pht,
-                           duplicate_claims=duplicate_claims, blocked_ids=blocked_ids, recon_transitions=TRANSITIONS)
+                           duplicate_claims=duplicate_claims, blocked_ids=blocked_ids,
+                           recon_transitions=TRANSITIONS, ledger_approval_ready=_approval_ready_state())
 
 
 @payments.route("/api/admin/payments/<int:payment_id>/<action>", methods=["POST"])
@@ -758,7 +770,12 @@ def review(payment_id, action):
             exc=exc,
         )
         return error("Review could not be saved. Please retry.", 503)
-    return jsonify(ok=True, payment=details(payment))
+    message = (
+        "Payment verified and initial ledger allocation recorded."
+        if action == "approve"
+        else "Payment rejected. The student can view the reason and submit updated proof."
+    )
+    return jsonify(ok=True, message=message, payment=details(payment))
 
 
 @payments.route("/admin/payments/reconciliation")
@@ -790,7 +807,8 @@ def reconciliation_queue():
     return render_template("payments/admin.html", rows=pagination.items, pagination=pagination,
                            status="ALL", format_dt=format_dt_pht, duplicate_claims=duplicate_claims,
                            blocked_ids=blocked_ids, recon_transitions=TRANSITIONS,
-                           reconciliation_mode=True, recon_state=state, recon_states=states)
+                           reconciliation_mode=True, recon_state=state, recon_states=states,
+                           ledger_approval_ready=_approval_ready_state())
 
 
 def legacy_reconciliation_options(payment, allocated, history):

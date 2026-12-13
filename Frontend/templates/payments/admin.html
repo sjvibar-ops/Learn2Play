@@ -1,25 +1,181 @@
-{% extends 'payments/base.html' %}{% block content %}<h1>{{ "Payment reconciliation" if reconciliation_mode else "Payment verification" }}</h1>
-<nav class="payment-filters payment-admin-nav" aria-label="Payment administration queue"><a href="{{ url_for('payments.admin_payments') }}" {% if not reconciliation_mode %}aria-current="page"{% endif %}>Verification queue</a><a href="{{ url_for('payments.reconciliation_queue') }}" {% if reconciliation_mode %}aria-current="page"{% endif %}>Booking-end reconciliation queue</a><a href="{{ url_for('payments.financial_records') }}">Payouts &amp; refunds</a></nav>
-{% if reconciliation_mode %}<p class="payment-admin-description">Record externally confirmed booking-end outcomes. Learn2Play does not transfer funds or process refunds.</p><div class="payment-filter-group"><span class="payment-filter-label">Reconciliation state</span><nav class="payment-filters" aria-label="Reconciliation state">{% for state in recon_states + ('ALL',) %}<a href="{{ url_for('payments.reconciliation_queue',state=state) }}" {% if state==recon_state %}aria-current="page"{% endif %}>{{ state }}</a>{% endfor %}</nav></div>{% else %}
-<p class="payment-notice"><strong>Verify before approving.</strong><span>Independently check the receiving bank or e-wallet records. A screenshot alone does not establish receipt of funds.</span></p>
-<nav class="payment-filters" aria-label="Payment status">{% for s in ['SUBMITTED','PENDING','VERIFIED','REJECTED','ALL'] %}<a href="{{ url_for('payments.admin_payments',status=s) }}" {% if status==s %}aria-current="page"{% endif %}>{{ s }}</a>{% endfor %}</nav>{% endif %}
-{% for p in rows %}<article class="payment-card"><h2>{{ p.reference }}</h2><p>{{ p.student.display_name }} / {{ p.student.email }}</p>
-<p>Booking #{{ p.appointment_id }} / {{ p.appointment.topic }} / {{ p.appointment.status }}</p>
-<p>{{ p.appointment.provider.display_name }} / {{ format_dt(p.appointment.start_time) }} PHT / {{ p.appointment.duration_minutes }} minutes</p>
-<p>{{ p.appointment.currency }} {{ '%.2f'|format(p.amount) }} / <strong>{{ p.status }}</strong></p>
-<p>{{ p.method or 'Not submitted' }} / Transaction: {{ p.transaction_reference or 'Not submitted' }}</p>
-{% if p.submitted_at %}<p>Submitted {{ format_dt(p.submitted_at) }} PHT</p>{% endif %}
-{% if p.receipt_path %}<a href="{{ url_for('payments.receipt',payment_id=p.id) }}">Download receipt securely</a>{% endif %}
-{% if p.reviewer %}<p>Reviewed by {{ p.reviewer.display_name }} / {{ format_dt(p.reviewed_at) }} PHT</p>{% endif %}
-{% if p.rejection_reason %}<p>{{ p.rejection_reason }}</p>{% endif %}
-{% if duplicate_claims[p.id] %}<aside class="payment-notice" role="note"><strong>Possible duplicate transfer claim</strong>
-<p>The same payment method and normalized transaction reference appear on these payments. Check the receiving records and all claims before deciding.</p>
-<ul>{% for claim in duplicate_claims[p.id] %}<li><a href="{{ url_for('payments.admin_payments',payment_id=claim.id,status='ALL') }}">{{ claim.reference }}</a> / booking #{{ claim.appointment_id }} / {{ claim.student.display_name }} / {{ claim.status }}</li>{% endfor %}</ul>
-{% if p.id in blocked_ids %}<p><strong>Approval blocked.</strong> Reject incorrect submitted claims with a reason. A verified allocation remains reserved, including after booking cancellation.</p>{% else %}<p>Matching claims are rejected or not yet submitted; approval still requires independent verification of the receiving records.</p>{% endif %}</aside>{% endif %}
-{% if p.status == 'SUBMITTED' and p.appointment.status in ['pending','accepted','scheduled'] %}<form method="post" class="payment-review" data-id="{{ p.id }}" data-revision="{{ p.submission_revision }}">
-<label>Rejection reason (required to reject)<textarea name="reason" maxlength="500"></textarea></label>
-<label><input type="checkbox" name="confirmed"> I independently checked the receiving account records.</label>
-<button type="submit" value="approve" {% if not config.PAYMENT_LEDGER_APPROVAL_ENABLED or p.id in blocked_ids %}disabled{% endif %}>Approve payment</button><button type="submit" value="reject">Reject payment</button></form>{% endif %}{% if p.appointment.status in ['pending','accepted','scheduled'] %}<form method="post" class="admin-booking-end" data-booking-id="{{ p.appointment_id }}"><label>Booking ending reason (visible to participants)<textarea name="reason" minlength="5" maxlength="500" required></textarea></label><button type="submit" value="cancel">Cancel booking</button>{% if p.appointment.status == 'pending' %}<button type="submit" value="reject">Reject booking</button>{% endif %}</form>{% endif %}{% set reconciliation_payment = p %}{% include 'payments/_reconciliation.html' %}{% set audit_payment = p %}{% include 'payments/_audit.html' %}</article>
-{% else %}<section class="payment-empty-state payment-admin-empty"><span aria-hidden="true">₱</span><h2>{% if reconciliation_mode %}No payments need reconciliation{% else %}No payments in this status{% endif %}</h2><p>{% if reconciliation_mode %}Booking-end payment records that match this reconciliation state will appear here.{% else %}Try another payment status, or check back when a receipt is submitted.{% endif %}</p></section>{% endfor %}
-<nav>{% if pagination.has_prev %}<a href="{{ url_for('payments.reconciliation_queue',state=recon_state,page=pagination.prev_num) if reconciliation_mode else url_for('payments.admin_payments',status=status,page=pagination.prev_num) }}">Previous</a>{% endif %}
-{% if pagination.has_next %}<a href="{{ url_for('payments.reconciliation_queue',state=recon_state,page=pagination.next_num) if reconciliation_mode else url_for('payments.admin_payments',status=status,page=pagination.next_num) }}">Next</a>{% endif %}</nav>{% endblock %}
+{% extends 'payments/base.html' %}{% block content %}
+{% set is_ready = ledger_approval_ready if ledger_approval_ready is defined else false %}
+<header class="payment-page-heading">
+  <div>
+    <span class="payment-eyebrow">PAYMENT ADMINISTRATION</span>
+    <h1>{{ "Payment reconciliation" if reconciliation_mode else "Payment verification" }}</h1>
+    <p>{{ "Record externally confirmed booking-end outcomes. Learn2Play does not transfer funds or process refunds." if reconciliation_mode else "Review submitted student receipts, verify receiving records independently, and approve or reject submissions." }}</p>
+  </div>
+</header>
+
+<nav class="payment-filters payment-admin-nav" aria-label="Payment administration queue">
+  <a href="{{ url_for('payments.admin_payments') }}" {% if not reconciliation_mode %}aria-current="page"{% endif %}>Verification queue</a>
+  <a href="{{ url_for('payments.reconciliation_queue') }}" {% if reconciliation_mode %}aria-current="page"{% endif %}>Booking-end reconciliation queue</a>
+  <a href="{{ url_for('payments.financial_records') }}">Payouts &amp; refunds</a>
+</nav>
+
+{% if reconciliation_mode %}
+<div class="payment-filter-group">
+  <span class="payment-filter-label">Reconciliation state</span>
+  <nav class="payment-filters" aria-label="Reconciliation state">
+    {% for state in recon_states + ('ALL',) %}
+    <a href="{{ url_for('payments.reconciliation_queue',state=state) }}" {% if state==recon_state %}aria-current="page"{% endif %}>{{ state }}</a>
+    {% endfor %}
+  </nav>
+</div>
+{% else %}
+<p class="payment-notice">
+  <strong>Verify before approving.</strong>
+  <span>Independently check the receiving bank or e-wallet records. A screenshot alone does not establish receipt of funds.</span>
+</p>
+{% if not config.PAYMENT_LEDGER_APPROVAL_ENABLED %}
+<p class="payment-notice payment-ledger-banner" role="note">
+  <strong>Financial approval disabled</strong>
+  <span><code>PAYMENT_LEDGER_APPROVAL_ENABLED</code> is currently disabled, so payment approvals are blocked. You can still reject invalid or duplicate submissions with a reason.</span>
+</p>
+{% elif not is_ready %}
+<p class="payment-alert payment-ledger-banner" role="note">
+  <strong>Database configuration required</strong>
+  <span>PostgreSQL ledger approval prerequisites (<code>phase2_approval_ready()</code> / <code>READ COMMITTED</code>) are not satisfied in this environment, so approvals are blocked. Rejection remains available.</span>
+</p>
+{% endif %}
+<nav class="payment-filters" aria-label="Payment status">
+  {% for s in ['SUBMITTED','PENDING','VERIFIED','REJECTED','ALL'] %}
+  <a href="{{ url_for('payments.admin_payments',status=s) }}" {% if status==s %}aria-current="page"{% endif %}>{{ s }}</a>
+  {% endfor %}
+</nav>
+{% endif %}
+
+{% for p in rows %}
+{% set has_duplicates = duplicate_claims[p.id]|length > 0 %}
+{% set approval_blocked_duplicate = p.id in blocked_ids %}
+{% set missing_transfer = (p.status == 'SUBMITTED') and (not p.method or not p.transaction_reference or not p.transaction_reference.strip()) %}
+{% set needs_investigation = approval_blocked_duplicate or p.reconciliation_state == 'NEEDS_REVIEW' or missing_transfer %}
+{% set approval_disabled = (not config.PAYMENT_LEDGER_APPROVAL_ENABLED) or (not is_ready) or approval_blocked_duplicate %}
+<article class="payment-card payment-admin-card" id="payment-card-{{ p.id }}" data-payment-id="{{ p.id }}">
+  <div class="payment-card-heading">
+    <div>
+      <span class="payment-card-icon {% if p.status == 'VERIFIED' %}mint{% elif p.status == 'SUBMITTED' %}purple{% endif %}" aria-hidden="true">₱</span>
+      <div>
+        <span class="payment-kicker">BOOKING #{{ p.appointment_id }} · RECEIPT REVISION #{{ p.submission_revision }}</span>
+        <h2>{{ p.reference }}</h2>
+      </div>
+    </div>
+    <div class="payment-admin-badges">
+      <span class="payment-status status-{{ p.status|lower }}">{{ 'Awaiting review' if p.status == 'SUBMITTED' else p.status|title }}</span>
+      {% if has_duplicates %}<span class="payment-status status-duplicate">Duplicate reference</span>{% endif %}
+      {% if p.status == 'SUBMITTED' and not config.PAYMENT_LEDGER_APPROVAL_ENABLED %}<span class="payment-status status-disabled">Financial approval disabled</span>{% endif %}
+      {% if p.status == 'SUBMITTED' and config.PAYMENT_LEDGER_APPROVAL_ENABLED and not is_ready %}<span class="payment-status status-db-required">Database configuration required</span>{% endif %}
+      {% if needs_investigation %}<span class="payment-status status-investigation">Requires investigation</span>{% endif %}
+    </div>
+  </div>
+
+  <dl class="payment-facts payment-admin-facts">
+    <div><dt>Student</dt><dd>{{ p.student.display_name }}<br><small>{{ p.student.email }}</small></dd></div>
+    <div><dt>Educator</dt><dd>{{ p.appointment.provider.display_name }}</dd></div>
+    <div><dt>Session topic</dt><dd>{{ p.appointment.topic }}</dd></div>
+    <div><dt>Booking status</dt><dd>#{{ p.appointment_id }} · {{ p.appointment.status|title }}</dd></div>
+    <div><dt>Session date &amp; time</dt><dd>{{ format_dt(p.appointment.start_time) }} PHT ({{ p.appointment.duration_minutes }} min)</dd></div>
+    <div><dt>Payment amount</dt><dd><strong>{{ p.appointment.currency }} {{ '%.2f'|format(p.amount) }}</strong></dd></div>
+    <div><dt>Payment method</dt><dd>{{ p.method or 'Not submitted' }}</dd></div>
+    <div><dt>Transaction reference</dt><dd>{{ p.transaction_reference or 'Not submitted' }}</dd></div>
+    <div><dt>Submitted at</dt><dd>{{ (format_dt(p.submitted_at) ~ ' PHT') if p.submitted_at else 'Not submitted' }}</dd></div>
+    <div><dt>Receipt revision</dt><dd>Attempt #{{ p.submission_revision }}</dd></div>
+  </dl>
+
+  <div class="payment-admin-meta-links">
+    {% if p.receipt_path %}
+    <a class="payment-secondary-link payment-receipt-link" href="{{ url_for('payments.receipt',payment_id=p.id) }}">Download receipt securely (Attempt #{{ p.submission_revision }}) ↗</a>
+    {% else %}
+    <span class="payment-muted-note">No receipt uploaded yet.</span>
+    {% endif %}
+    {% if p.reviewer %}
+    <p class="payment-admin-reviewer">Reviewed by {{ p.reviewer.display_name }} · {{ format_dt(p.reviewed_at) }} PHT</p>
+    {% endif %}
+  </div>
+
+  {% if p.rejection_reason %}
+  <p class="payment-alert" role="note"><strong>Recorded rejection reason</strong><span>{{ p.rejection_reason }}</span></p>
+  {% endif %}
+
+  {% if duplicate_claims[p.id] %}
+  <aside class="payment-notice payment-duplicate-callout" role="note">
+    <strong>Possible duplicate transfer claim</strong>
+    <p>The same payment method and normalized transaction reference appear on these payments. Check the receiving records and all claims before deciding.</p>
+    <ul>{% for claim in duplicate_claims[p.id] %}<li><a href="{{ url_for('payments.admin_payments',payment_id=claim.id,status='ALL') }}">{{ claim.reference }}</a> / booking #{{ claim.appointment_id }} / {{ claim.student.display_name }} / {{ claim.status }}</li>{% endfor %}</ul>
+    {% if approval_blocked_duplicate %}
+    <p><strong>Approval blocked.</strong> Reject incorrect submitted claims with a reason. A verified allocation remains reserved, including after booking cancellation.</p>
+    {% else %}
+    <p>Matching claims are rejected or not yet submitted; approval still requires independent verification of the receiving records.</p>
+    {% endif %}
+  </aside>
+  {% endif %}
+
+  {% if p.status == 'SUBMITTED' and p.appointment.status in ['pending','accepted','scheduled'] %}
+  <section class="payment-admin-review-section" aria-label="Payment receipt review">
+    <h3>Payment verification decision</h3>
+    <form method="post" class="payment-review" data-id="{{ p.id }}" data-revision="{{ p.submission_revision }}" novalidate>
+      <p class="payment-card-feedback" role="status" aria-live="polite" hidden></p>
+      {% if approval_disabled %}
+      <div class="payment-notice payment-approval-blocked-note" role="note">
+        <strong>Why approval is disabled</strong>
+        <ul>
+          {% if not config.PAYMENT_LEDGER_APPROVAL_ENABLED %}<li>Financial approval is disabled (<code>PAYMENT_LEDGER_APPROVAL_ENABLED=false</code>).</li>{% endif %}
+          {% if config.PAYMENT_LEDGER_APPROVAL_ENABLED and not is_ready %}<li>Database configuration required: PostgreSQL financial ledger prerequisites are not satisfied.</li>{% endif %}
+          {% if approval_blocked_duplicate %}<li>Duplicate transfer claim: reject any incorrect conflicting claims first.</li>{% endif %}
+        </ul>
+        <small>You can still reject an incorrect or duplicate submission below without enabling approval.</small>
+      </div>
+      {% endif %}
+      <label for="payment-reason-{{ p.id }}">
+        Rejection reason <small>(5–500 characters, required only when rejecting)</small>
+        <textarea id="payment-reason-{{ p.id }}" name="reason" maxlength="500" placeholder="Explain clearly why this receipt is rejected so the student can fix and resubmit..."></textarea>
+      </label>
+      <label class="payment-confirm-check">
+        <input type="checkbox" name="confirmed">
+        <span>I independently checked the receiving account records (required only when approving).</span>
+      </label>
+      <div class="payment-review-actions">
+        <button type="submit" value="approve" {% if approval_disabled %}disabled{% endif %} class="payment-approve-btn">Approve payment</button>
+        <button type="submit" value="reject" class="payment-reject-btn">Reject payment</button>
+      </div>
+    </form>
+  </section>
+  {% endif %}
+
+  {% if p.appointment.status in ['pending','accepted','scheduled'] %}
+  <section class="payment-admin-booking-section" aria-label="Administrative booking status control">
+    <h3>Booking ending (separate from payment review)</h3>
+    <p class="payment-admin-section-hint">Cancelling or rejecting the booking ends the session itself and is separate from rejecting a payment receipt.</p>
+    <form method="post" class="admin-booking-end" data-booking-id="{{ p.appointment_id }}">
+      <p class="payment-card-feedback" role="status" aria-live="polite" hidden></p>
+      <label for="booking-end-reason-{{ p.id }}">
+        Booking ending reason <small>(5–500 characters, visible to participants, required only to end booking)</small>
+        <textarea id="booking-end-reason-{{ p.id }}" name="reason" minlength="5" maxlength="500" required placeholder="Explain why this booking is being cancelled or declined..."></textarea>
+      </label>
+      <div class="payment-review-actions">
+        <button type="submit" value="cancel" class="payment-danger-outline-btn">Cancel booking</button>
+        {% if p.appointment.status == 'pending' %}
+        <button type="submit" value="reject" class="payment-danger-outline-btn">Reject booking</button>
+        {% endif %}
+      </div>
+    </form>
+  </section>
+  {% endif %}
+
+  {% set reconciliation_payment = p %}{% include 'payments/_reconciliation.html' %}
+  {% set audit_payment = p %}{% include 'payments/_audit.html' %}
+</article>
+{% else %}
+<section class="payment-empty-state payment-admin-empty">
+  <span aria-hidden="true">₱</span>
+  <h2>{% if reconciliation_mode %}No payments need reconciliation{% else %}No payments in this status{% endif %}</h2>
+  <p>{% if reconciliation_mode %}Booking-end payment records that match this reconciliation state will appear here.{% else %}Try another payment status, or check back when a receipt is submitted.{% endif %}</p>
+</section>
+{% endfor %}
+
+<nav aria-label="Pagination">
+  {% if pagination.has_prev %}<a href="{{ url_for('payments.reconciliation_queue',state=recon_state,page=pagination.prev_num) if reconciliation_mode else url_for('payments.admin_payments',status=status,page=pagination.prev_num) }}">Previous</a>{% endif %}
+  {% if pagination.has_next %}<a href="{{ url_for('payments.reconciliation_queue',state=recon_state,page=pagination.next_num) if reconciliation_mode else url_for('payments.admin_payments',status=status,page=pagination.next_num) }}">Next</a>{% endif %}
+</nav>
+{% endblock %}
