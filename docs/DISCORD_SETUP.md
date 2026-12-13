@@ -103,10 +103,46 @@ Server logs emit structured `discord_diagnostic` lines containing only safe fiel
 - `token_exchange_failed` — other HTTP 400/403/5xx, non-JSON error page, or malformed token response
 - `identity_request_failed` — HTTP error on `GET /api/v10/users/@me`
 - `identity_validation_failed` — missing or invalid Discord snowflake ID
-- `discord_rate_limited` — HTTP 429 (includes bounded `retry_after`)
+- `discord_rate_limited` — HTTP 429; logs bounded `retry_after`, `rate_limit_limit`, `rate_limit_remaining`, `rate_limit_reset_after`, `rate_limit_scope`, `rate_limit_global`, `content_type`, `response_format` (`json`/`html`/`other`/`empty`), allowlisted `discord_error_code`, and evidence-based `upstream_proxy_hint` (`cloudflare_edge_429`, `shared_or_global_scope`, `discord_api_json`, `cloudflare_proxied_unclassified`, or `insufficient_headers`). Missing headers never claim a specific rate-limit source.
 - `network_timeout` / `network_connection_error` — outbound timeout or connection failure
 - `discord_account_already_linked` — 1-to-1 unique Discord identity conflict
 - `database_link_failed` — inactive user or database commit error
 - `discord_link_success` — linked account persisted cleanly (`INFO`)
 
 Secrets, bot tokens, OAuth codes, access tokens, state values, cookies, full callback URLs, and raw Discord responses are **never** logged. Gunicorn uses `gunicorn.conf.py` (`%(U)s` query-free path, no `Referer`) to prevent OAuth callback query strings from appearing in application WSGI access logs; note that Render's platform-level edge HTTP logs are controlled by Render and may still record request query strings independently.
+
+---
+
+## HTTP 429 Cooldown Protection & Controlled Local vs Render Comparison
+
+### Multi-Worker Rate-Limit & Duplicate-Callback Guard
+
+`Backend/discord/discord_guard.py` enforces two server-side safeguards across Gunicorn workers sharing a container (using a local SQLite guard store in the OS temp directory—zero paid dependencies, zero database schema migrations):
+
+1. **Duplicate callback suppression**: Atomically claims the SHA-256 digest of each validated OAuth `state` before calling `POST /api/v10/oauth2/token`, ensuring concurrent duplicate callbacks across workers never trigger more than one token exchange.
+2. **Scoped cooldown enforcement**:
+   - Always applies a cooldown to the requesting user for `Retry-After` (or a safe 60-second fallback when missing).
+   - Applies a shared/global cooldown across all users **only** when Discord's response positively confirms `X-RateLimit-Global: true`, `X-RateLimit-Scope: shared|global`, or a confirmed Cloudflare HTML 429 (`upstream_proxy_hint=cloudflare_edge_429`). When scope headers are absent, unrelated users are **not** blocked.
+   - `GET /api/me/discord` returns active cooldown metadata so Settings restores the live countdown after page refresh and disables **Link Discord** until the cooldown expires (without auto-retrying).
+
+### Controlled Local Environment Comparison Procedure
+
+To distinguish Render shared-egress IP rate limits from application or Discord app-level limits (wait until any active provider cooldown has expired first):
+
+1. Ensure `http://127.0.0.1:5000/api/me/discord/callback` is registered in **Discord Developer Portal → OAuth2 → Redirects**.
+2. Open a fresh terminal in the repository root with an **isolated local SQLite database** (do **not** set `DATABASE_URL` to Supabase or production):
+   ```powershell
+   $env:APP_ENV = "development"
+   Remove-Item Env:DATABASE_URL -ErrorAction SilentlyContinue
+   $env:DISCORD_LINKING_ENABLED = "true"
+   $env:DISCORD_CLIENT_ID = "<your-discord-client-id>"
+   $env:DISCORD_CLIENT_SECRET = "<your-discord-client-secret>"
+   $env:DISCORD_REDIRECT_URI = "http://127.0.0.1:5000/api/me/discord/callback"
+   .\.venv\Scripts\python.exe scripts/check_configuration.py
+   .\.venv\Scripts\python.exe -m flask --app wsgi:app run --host 127.0.0.1 --port 5000
+   ```
+3. Browse to `http://127.0.0.1:5000`, sign in with a disposable local account, open **Settings → Roles & Access**, and click **Link Discord** **once**.
+4. Record the exact outcome:
+   - **Local succeeds (`discord_link=linked`) while Render Free returns HTTP 429** (especially with `response_format=html` + `upstream_proxy_hint=cloudflare_edge_429` or `rate_limit_scope=shared`/`global` and multi-minute `retry_after`): strongly indicates shared outbound NAT IP rate limiting on Render Free rather than an application defect.
+   - **Both Local and Render return HTTP 429** with `response_format=json` and `rate_limit_scope=user` or `global`: indicates a Discord application-level or account-level restriction rather than Render egress IP sharing.
+   - **Never** repeat rapid attempts while a cooldown is active; inspect the `discord_diagnostic` log line first.

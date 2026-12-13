@@ -73,6 +73,37 @@ ALLOWED_OAUTH_PROVIDER_ERRORS = frozenset(
     }
 )
 
+ALLOWED_RATE_LIMIT_SCOPES = frozenset({"user", "global", "shared", "other"})
+ALLOWED_RESPONSE_FORMATS = frozenset({"json", "html", "other", "empty"})
+ALLOWED_UPSTREAM_PROXY_HINTS = frozenset(
+    {
+        "cloudflare_edge_429",
+        "shared_or_global_scope",
+        "discord_api_json",
+        "cloudflare_proxied_unclassified",
+        "insufficient_headers",
+    }
+)
+ALLOWED_DISCORD_JSON_ERROR_CODES = frozenset(
+    {
+        0,
+        1015,
+        10003,
+        10004,
+        10007,
+        10013,
+        20016,
+        20028,
+        20029,
+        40001,
+        40002,
+        50001,
+        50013,
+        50035,
+    }
+)
+_SAFE_CONTENT_TYPE_RE = re.compile(r"^[a-z0-9.+/-]{1,64}$")
+
 DISCORD_AUTHORIZE_URL = "https://discord.com/oauth2/authorize"
 DISCORD_TOKEN_URL = "https://discord.com/api/v10/oauth2/token"
 DISCORD_ME_URL = "https://discord.com/api/v10/users/@me"
@@ -141,6 +172,7 @@ class DiscordOAuthError(Exception):
         provider_error=None,
         http_status=None,
         retry_after=None,
+        rate_limit_meta=None,
     ):
         super().__init__(message)
         self.stage = stage
@@ -151,6 +183,7 @@ class DiscordOAuthError(Exception):
         )
         self.http_status = http_status
         self.retry_after = retry_after
+        self.rate_limit_meta = dict(rate_limit_meta) if isinstance(rate_limit_meta, dict) else None
 
 
 def new_correlation_id():
@@ -173,6 +206,7 @@ def log_discord_diagnostic(
     exc=None,
     http_status=None,
     retry_after=None,
+    rate_limit_meta=None,
     correlation_id=None,
     level=logging.WARNING,
 ):
@@ -199,6 +233,7 @@ def log_discord_diagnostic(
     exc_name = type(exc).__name__ if exc is not None else "None"
     resolved_status = http_status if http_status is not None else getattr(exc, "http_status", None)
     resolved_retry = retry_after if retry_after is not None else getattr(exc, "retry_after", None)
+    resolved_meta = rate_limit_meta if isinstance(rate_limit_meta, dict) else getattr(exc, "rate_limit_meta", None)
     corr = correlation_id or new_correlation_id()
 
     parts = [
@@ -221,6 +256,36 @@ def log_discord_diagnostic(
         parts.append(f"http_status={resolved_status}")
     if isinstance(resolved_retry, (int, float)) and not isinstance(resolved_retry, bool) and math.isfinite(resolved_retry):
         parts.append(f"retry_after={resolved_retry}")
+
+    if isinstance(resolved_meta, dict):
+        rl_limit = resolved_meta.get("rate_limit_limit")
+        if isinstance(rl_limit, int) and not isinstance(rl_limit, bool) and rl_limit >= 0:
+            parts.append(f"rate_limit_limit={rl_limit}")
+        rl_rem = resolved_meta.get("rate_limit_remaining")
+        if isinstance(rl_rem, int) and not isinstance(rl_rem, bool) and rl_rem >= 0:
+            parts.append(f"rate_limit_remaining={rl_rem}")
+        rl_reset = resolved_meta.get("rate_limit_reset_after")
+        if isinstance(rl_reset, (int, float)) and not isinstance(rl_reset, bool) and math.isfinite(rl_reset):
+            parts.append(f"rate_limit_reset_after={rl_reset}")
+        rl_scope = resolved_meta.get("rate_limit_scope")
+        if rl_scope in ALLOWED_RATE_LIMIT_SCOPES:
+            parts.append(f"rate_limit_scope={rl_scope}")
+        rl_global = resolved_meta.get("rate_limit_global")
+        if isinstance(rl_global, bool):
+            parts.append(f"rate_limit_global={str(rl_global).lower()}")
+        ctype = resolved_meta.get("content_type")
+        if isinstance(ctype, str) and _SAFE_CONTENT_TYPE_RE.fullmatch(ctype):
+            parts.append(f"content_type={ctype}")
+        resp_fmt = resolved_meta.get("response_format")
+        if resp_fmt in ALLOWED_RESPONSE_FORMATS:
+            parts.append(f"response_format={resp_fmt}")
+        d_code = resolved_meta.get("discord_error_code")
+        if isinstance(d_code, int) and not isinstance(d_code, bool) and d_code in ALLOWED_DISCORD_JSON_ERROR_CODES:
+            parts.append(f"discord_error_code={d_code}")
+        hint = resolved_meta.get("upstream_proxy_hint")
+        if hint in ALLOWED_UPSTREAM_PROXY_HINTS:
+            parts.append(f"upstream_proxy_hint={hint}")
+
     logger.log(level, " ".join(parts))
     return corr
 
@@ -366,6 +431,162 @@ def state_matches(expected, received):
     return secrets.compare_digest(expected.encode("utf-8"), received.encode("utf-8"))
 
 
+def _header_get(headers, name):
+    """Case-insensitive header lookup supporting both HTTPMessage and plain dicts."""
+    if not headers:
+        return None
+    if hasattr(headers, "get"):
+        direct = headers.get(name)
+        if direct is not None:
+            return direct
+    target = name.lower()
+    items = headers.items() if hasattr(headers, "items") else ()
+    for k, v in items:
+        if isinstance(k, str) and k.lower() == target:
+            return v
+    return None
+
+
+def _parse_non_negative_int(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return parsed if 0 <= parsed <= 1_000_000 else None
+
+
+def _parse_bounded_float(value, max_value=86400.0):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return parsed if math.isfinite(parsed) and 0.0 <= parsed <= max_value else None
+
+
+def _parse_bool_header(value):
+    if isinstance(value, bool):
+        return value
+    if not isinstance(value, str):
+        return None
+    lowered = value.strip().lower()
+    if lowered == "true":
+        return True
+    if lowered == "false":
+        return False
+    return None
+
+
+def _normalize_content_type(header_value):
+    if not isinstance(header_value, str) or not header_value.strip():
+        return None
+    media_type = header_value.split(";", 1)[0].strip().lower()
+    if _SAFE_CONTENT_TYPE_RE.fullmatch(media_type):
+        return media_type
+    return "unknown"
+
+
+def extract_rate_limit_metadata(status_code, headers, raw_err):
+    """Extract strictly sanitized response metadata for error/429 diagnostics.
+
+    Never retains raw bodies, cookies, tokens, secrets, or arbitrary headers.
+    Does not claim that missing headers prove a particular rate-limit source.
+    """
+    content_type = _normalize_content_type(_header_get(headers, "Content-Type"))
+    err_payload = None
+    body_trimmed = raw_err[:MAX_RESPONSE_BYTES] if isinstance(raw_err, (bytes, bytearray)) else b""
+    if body_trimmed:
+        try:
+            parsed = json.loads(body_trimmed.decode("utf-8"))
+            if isinstance(parsed, dict):
+                err_payload = parsed
+        except (UnicodeDecodeError, ValueError):
+            err_payload = None
+
+    body_prefix = body_trimmed.lstrip()[:256].lower()
+    looks_html = (
+        (content_type in ("text/html", "application/xhtml+xml"))
+        or body_prefix.startswith(b"<!doctype html")
+        or body_prefix.startswith(b"<html")
+    )
+    if err_payload is not None:
+        response_format = "json"
+    elif looks_html:
+        response_format = "html"
+    elif not body_trimmed:
+        response_format = "empty"
+    else:
+        response_format = "other"
+
+    rl_limit = _parse_non_negative_int(_header_get(headers, "X-RateLimit-Limit"))
+    rl_remaining = _parse_non_negative_int(_header_get(headers, "X-RateLimit-Remaining"))
+    rl_reset_after = _parse_bounded_float(_header_get(headers, "X-RateLimit-Reset-After"))
+
+    raw_scope = _header_get(headers, "X-RateLimit-Scope")
+    rl_scope = None
+    if isinstance(raw_scope, str) and raw_scope.strip():
+        normalized_scope = raw_scope.strip().lower()
+        rl_scope = normalized_scope if normalized_scope in ("user", "global", "shared") else "other"
+
+    rl_global = _parse_bool_header(_header_get(headers, "X-RateLimit-Global"))
+    if rl_global is None and isinstance(err_payload, dict) and isinstance(err_payload.get("global"), bool):
+        rl_global = err_payload["global"]
+
+    discord_error_code = None
+    if isinstance(err_payload, dict):
+        raw_code = err_payload.get("code")
+        if isinstance(raw_code, int) and not isinstance(raw_code, bool) and raw_code in ALLOWED_DISCORD_JSON_ERROR_CODES:
+            discord_error_code = raw_code
+
+    server_header = str(_header_get(headers, "Server") or "").strip().lower()
+    has_cf_ray = bool(_header_get(headers, "CF-Ray"))
+    has_cf_header = has_cf_ray or server_header.startswith("cloudflare")
+    has_discord_rl_headers = any(
+        val is not None for val in (rl_limit, rl_remaining, rl_reset_after, rl_scope)
+    )
+    body_mentions_cf_1015 = looks_html and (b"error 1015" in body_trimmed.lower() or b"cloudflare" in body_trimmed.lower())
+
+    if status_code == 429 and looks_html and (has_cf_header or body_mentions_cf_1015) and not has_discord_rl_headers:
+        upstream_proxy_hint = "cloudflare_edge_429"
+    elif rl_scope in ("shared", "global") or rl_global is True:
+        upstream_proxy_hint = "shared_or_global_scope"
+    elif response_format == "json" and (has_discord_rl_headers or (isinstance(err_payload, dict) and "retry_after" in err_payload)):
+        upstream_proxy_hint = "discord_api_json"
+    elif has_cf_header:
+        upstream_proxy_hint = "cloudflare_proxied_unclassified"
+    else:
+        upstream_proxy_hint = "insufficient_headers"
+
+    meta = {
+        "content_type": content_type,
+        "response_format": response_format,
+        "rate_limit_limit": rl_limit,
+        "rate_limit_remaining": rl_remaining,
+        "rate_limit_reset_after": rl_reset_after,
+        "rate_limit_scope": rl_scope,
+        "rate_limit_global": rl_global,
+        "discord_error_code": discord_error_code,
+        "upstream_proxy_hint": upstream_proxy_hint,
+    }
+    return meta, err_payload
+
+
+def is_shared_rate_limit(rate_limit_meta):
+    """Return True only when positive evidence indicates a shared/global/edge 429."""
+    if not isinstance(rate_limit_meta, dict):
+        return False
+    if rate_limit_meta.get("rate_limit_global") is True:
+        return True
+    if rate_limit_meta.get("rate_limit_scope") in ("global", "shared"):
+        return True
+    if rate_limit_meta.get("upstream_proxy_hint") == "cloudflare_edge_429":
+        return True
+    return False
+
+
 def _http_request(url, data=None, headers=None):
     """The single place that performs Discord HTTP. Returns parsed JSON (dict).
 
@@ -383,7 +604,7 @@ def _http_request(url, data=None, headers=None):
             raw = resp.read(MAX_RESPONSE_BYTES + 1)
     except HTTPError as exc:
         status_code = int(exc.code)
-        retry_header = exc.headers.get("Retry-After") if exc.headers else None
+        retry_header = _header_get(exc.headers, "Retry-After")
         raw_err = b""
         try:
             raw_err = exc.read(MAX_RESPONSE_BYTES + 1)
@@ -395,13 +616,7 @@ def _http_request(url, data=None, headers=None):
             except Exception:
                 pass
         provider_error = _extract_allowlisted_provider_error(raw_err)
-        err_payload = None
-        if status_code == 429 and len(raw_err) <= MAX_RESPONSE_BYTES:
-            try:
-                parsed_err = json.loads(raw_err.decode("utf-8"))
-                err_payload = parsed_err if isinstance(parsed_err, dict) else None
-            except (UnicodeDecodeError, ValueError):
-                err_payload = None
+        rate_limit_meta, err_payload = extract_rate_limit_metadata(status_code, exc.headers, raw_err)
         retry_after = _parse_retry_after(retry_header, err_payload) if status_code == 429 else None
         event = "discord_rate_limited" if status_code == 429 else None
         raise DiscordOAuthError(
@@ -411,6 +626,7 @@ def _http_request(url, data=None, headers=None):
             provider_error=provider_error,
             http_status=status_code,
             retry_after=retry_after,
+            rate_limit_meta=rate_limit_meta,
         ) from None
     except TimeoutError:
         raise DiscordOAuthError(
@@ -528,7 +744,7 @@ STATUS_BOT_CONFIG_ERROR = "BOT_CONFIG_ERROR"
 
 DISCORD_ERROR_UNKNOWN_GUILD = 10004
 DISCORD_ERROR_UNKNOWN_MEMBER = 10007
-MAX_RETRY_AFTER_SECONDS = 3600
+MAX_RETRY_AFTER_SECONDS = 86400
 _BOT_TOKEN_RE = re.compile(r"^[\x21-\x7e]{1,256}$")  # printable ASCII, no whitespace
 
 
@@ -619,6 +835,7 @@ def _bot_api_request(method, url, bot_token, json_body=None):
         data = json.dumps(json_body, separators=(",", ":")).encode("utf-8")
         headers["Content-Type"] = "application/json"
     retry_header = None
+    exc_headers = None
     try:
         req = Request(url, data=data, headers=headers, method=method)
         # urllib redirects copy normal headers, but not unredirected headers.
@@ -630,7 +847,8 @@ def _bot_api_request(method, url, bot_token, json_body=None):
                 raw = resp.read(MAX_RESPONSE_BYTES + 1)
         except HTTPError as exc:
             status = int(exc.code)
-            retry_header = exc.headers.get("Retry-After") if exc.headers else None
+            exc_headers = exc.headers
+            retry_header = _header_get(exc.headers, "Retry-After")
             try:
                 raw = exc.read(MAX_RESPONSE_BYTES + 1)
             except (OSError, http.client.HTTPException):
@@ -647,11 +865,15 @@ def _bot_api_request(method, url, bot_token, json_body=None):
             payload = parsed if isinstance(parsed, dict) else None
         except (UnicodeDecodeError, ValueError):
             payload = None
-    return {
+    result = {
         "status": status,
         "payload": payload,
         "retry_after": _parse_retry_after(retry_header, payload) if status == 429 else None,
     }
+    if status == 429:
+        rate_limit_meta, _ = extract_rate_limit_metadata(status, exc_headers, raw)
+        result["rate_limit_meta"] = rate_limit_meta
+    return result
 
 
 def _membership_result(status, is_member, retry_after=None):

@@ -9,6 +9,7 @@ from flask_login import current_user, login_required
 from sqlalchemy import inspect
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from Backend.discord import discord_guard as guard
 from Backend.discord import discord_oauth as oauth
 from Backend.extensions import db
 from Backend.database.models import DiscordAccount, DiscordRoom, User
@@ -78,6 +79,41 @@ def connect():
             correlation_id=correlation_id,
         )
         return jsonify(ok=False, message="Discord linking is unavailable."), 503
+    cooldown = guard.get_active_cooldown(current_app, user_id=current_user.id)
+    if cooldown is not None:
+        oauth.log_discord_diagnostic(
+            current_app.logger,
+            stage="authorization_callback",
+            event="discord_rate_limited",
+            outcome="failed",
+            error_code="cooldown_active",
+            retry_after=cooldown["retry_after"],
+            correlation_id=correlation_id,
+        )
+        prefers_json = (
+            request.accept_mimetypes.accept_json
+            and request.accept_mimetypes["application/json"] > request.accept_mimetypes["text/html"]
+        )
+        if prefers_json:
+            resp = jsonify(
+                ok=False,
+                message="Discord is temporarily limiting connection requests. Please wait before trying again.",
+                retry_after=cooldown["retry_after"],
+                retry_at=cooldown["retry_at"],
+                correlation_id=correlation_id,
+            )
+            resp.headers["Retry-After"] = str(cooldown["retry_after"])
+            return resp, 429
+        return redirect(
+            url_for(
+                "main.settings",
+                discord_link="rate_limited",
+                discord_retry_after=cooldown["retry_after"],
+                discord_ref=correlation_id,
+                _anchor="roles",
+            ),
+            code=303,
+        )
     if _redirect_host_mismatch(settings["redirect_uri"]):
         oauth.log_discord_diagnostic(
             current_app.logger,
@@ -161,8 +197,42 @@ def callback():
             url_for("main.settings", discord_link="failed", discord_ref=correlation_id, _anchor="roles")
         )
 
+    if not guard.claim_callback_state(current_app, states[0], expires_at=record.get("expires_at")):
+        oauth.log_discord_diagnostic(
+            current_app.logger,
+            stage="state_validation",
+            event="state_validation_failed",
+            outcome="failed",
+            error_code="duplicate_callback_state",
+            correlation_id=correlation_id,
+        )
+        return redirect(
+            url_for("main.settings", discord_link="failed", discord_ref=correlation_id, _anchor="roles")
+        )
+
     uid = current_user.id
     db.session.rollback()
+
+    active_cooldown = guard.get_active_cooldown(current_app, user_id=uid)
+    if active_cooldown is not None:
+        oauth.log_discord_diagnostic(
+            current_app.logger,
+            stage="token_exchange",
+            event="discord_rate_limited",
+            outcome="failed",
+            error_code="cooldown_active",
+            retry_after=active_cooldown["retry_after"],
+            correlation_id=correlation_id,
+        )
+        return redirect(
+            url_for(
+                "main.settings",
+                discord_link="rate_limited",
+                discord_retry_after=active_cooldown["retry_after"],
+                discord_ref=correlation_id,
+                _anchor="roles",
+            )
+        )
 
     try:
         cfg = oauth.get_oauth_settings(current_app.config)
@@ -197,6 +267,7 @@ def callback():
             url_for("main.settings", discord_link="unavailable", discord_ref=correlation_id, _anchor="roles")
         )
     except oauth.DiscordOAuthError as exc:
+        rate_limit_meta = getattr(exc, "rate_limit_meta", None)
         oauth.log_discord_diagnostic(
             current_app.logger,
             stage=getattr(exc, "stage", None) or "token_exchange",
@@ -207,8 +278,29 @@ def callback():
             exc=exc,
             http_status=getattr(exc, "http_status", None),
             retry_after=getattr(exc, "retry_after", None),
+            rate_limit_meta=rate_limit_meta,
             correlation_id=correlation_id,
         )
+        is_rate_limited = (
+            getattr(exc, "http_status", None) == 429
+            or getattr(exc, "event", None) == "discord_rate_limited"
+        )
+        if is_rate_limited:
+            recorded = guard.record_rate_limit(
+                current_app,
+                user_id=uid,
+                retry_after=getattr(exc, "retry_after", None),
+                shared_scope=oauth.is_shared_rate_limit(rate_limit_meta),
+            )
+            return redirect(
+                url_for(
+                    "main.settings",
+                    discord_link="rate_limited",
+                    discord_retry_after=recorded["retry_after"],
+                    discord_ref=correlation_id,
+                    _anchor="roles",
+                )
+            )
         return redirect(
             url_for("main.settings", discord_link="unavailable", discord_ref=correlation_id, _anchor="roles")
         )
@@ -305,6 +397,9 @@ def status():
             payload["username"] = username
     else:
         session.pop(DISCORD_USERNAME_SESSION_KEY, None)
+        cooldown = guard.get_active_cooldown(current_app, user_id=current_user.id)
+        if cooldown is not None:
+            payload["cooldown"] = cooldown
     return jsonify(payload)
 
 

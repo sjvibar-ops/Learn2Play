@@ -383,6 +383,7 @@
                         </div>
                         <p class="discord-account-username" id="discordAccountUsername" hidden></p>
                         <p class="discord-status-copy" id="discordAccountStatus" role="status" aria-live="polite">Checking Discord link status…</p>
+                        <p class="discord-cooldown-note" id="discordCooldownNotice" role="status" aria-live="polite" hidden></p>
                         <div class="discord-actions">
                             <form id="discordConnectForm" method="post" action="{{ url_for('discord_accounts.connect') }}">
                                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

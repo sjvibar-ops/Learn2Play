@@ -870,11 +870,13 @@ if (passwordForm) {
     const statusEl = document.getElementById("discordAccountStatus");
     const badgeEl = document.getElementById("discordStatusBadge");
     const usernameEl = document.getElementById("discordAccountUsername");
+    const cooldownEl = document.getElementById("discordCooldownNotice");
     const guildEl = document.getElementById("discordGuildStatus");
     const connectForm = document.getElementById("discordConnectForm");
     const disconnectForm = document.getElementById("discordDisconnectForm");
     const guildBtn = document.getElementById("discordGuildCheck");
     const retryBtn = document.getElementById("discordRetryBtn");
+    const connectBtn = connectForm?.querySelector("button") || null;
     const csrf =
         disconnectForm?.querySelector('[name="csrf_token"]')?.value ||
         connectForm?.querySelector('[name="csrf_token"]')?.value;
@@ -883,13 +885,19 @@ if (passwordForm) {
     const linkState = url.searchParams.get("discord_link");
     const rawRef = url.searchParams.get("discord_ref") || "";
     const safeRef = /^[a-f0-9]{6,24}$/i.test(rawRef) ? rawRef : "";
+    const rawRetryAfter = url.searchParams.get("discord_retry_after") || "";
+    const parsedRetryAfter = /^\d{1,6}$/.test(rawRetryAfter)
+        ? Math.min(Number(rawRetryAfter), 86400)
+        : 0;
     const messages = {
         linked: "Discord account linked.",
         cancelled: "Discord linking was cancelled. No account was changed.",
         unavailable: "Discord could not complete the connection. Check the configuration and try again.",
         failed: "Discord linking could not be completed. Try again.",
         conflict: "That Discord account is already linked elsewhere, or disconnect the current link first.",
+        rate_limited: "Discord is temporarily limiting connection requests. Please wait before trying again.",
     };
+    const isRateLimitedState = linkState === "rate_limited";
     const isErrorState = linkState === "unavailable" || linkState === "failed" || linkState === "conflict";
     let resultMessage = messages[linkState] || "";
     if (resultMessage && safeRef && isErrorState) {
@@ -898,10 +906,49 @@ if (passwordForm) {
     if (resultMessage) {
         statusEl.textContent = resultMessage;
     }
-    if (linkState || rawRef) {
+    if (linkState || rawRef || rawRetryAfter) {
         url.searchParams.delete("discord_link");
         url.searchParams.delete("discord_ref");
+        url.searchParams.delete("discord_retry_after");
         history.replaceState({}, "", url.pathname + url.search + url.hash);
+    }
+
+    let cooldownEndsAtMs = 0;
+    let cooldownTimerId = null;
+    let isConnecting = false;
+
+    function formatCooldownDuration(totalSeconds) {
+        const secs = Math.max(1, Math.ceil(totalSeconds));
+        if (secs >= 3600) {
+            const hours = Math.floor(secs / 3600);
+            const mins = Math.ceil((secs % 3600) / 60);
+            if (mins > 0 && mins < 60) {
+                return `${hours} ${hours === 1 ? "hour" : "hours"} ${mins} ${mins === 1 ? "minute" : "minutes"}`;
+            }
+            const totalHours = mins === 60 ? hours + 1 : hours;
+            return `${totalHours} ${totalHours === 1 ? "hour" : "hours"}`;
+        }
+        if (secs >= 120) {
+            const mins = Math.ceil(secs / 60);
+            return `${mins} minutes`;
+        }
+        if (secs >= 60) {
+            const mins = Math.floor(secs / 60);
+            const rem = secs % 60;
+            if (rem === 0) return `${mins} ${mins === 1 ? "minute" : "minutes"}`;
+            return `${mins} ${mins === 1 ? "minute" : "minutes"} ${rem} ${rem === 1 ? "second" : "seconds"}`;
+        }
+        return `${secs} ${secs === 1 ? "second" : "seconds"}`;
+    }
+
+    function formatClock(totalSeconds) {
+        const secs = Math.max(0, Math.ceil(totalSeconds));
+        const hours = Math.floor(secs / 3600);
+        const mins = Math.floor((secs % 3600) / 60);
+        const rem = secs % 60;
+        const pad = n => String(n).padStart(2, "0");
+        if (hours > 0) return `${hours}:${pad(mins)}:${pad(rem)}`;
+        return `${pad(mins)}:${pad(rem)}`;
     }
 
     function setBadge(label, variant) {
@@ -910,12 +957,81 @@ if (passwordForm) {
         badgeEl.dataset.state = variant || "neutral";
     }
 
-    function show(linked, username) {
-        statusEl.textContent =
-            resultMessage ||
-            (linked
-                ? "Your Discord account is linked to Learn2Play."
-                : "No Discord account is linked yet. Connect your account to verify server membership.");
+    function isCooldownActive() {
+        return cooldownEndsAtMs > Date.now();
+    }
+
+    function stopCooldownTimer() {
+        if (cooldownTimerId !== null) {
+            clearInterval(cooldownTimerId);
+            cooldownTimerId = null;
+        }
+    }
+
+    function clearCooldownUi({ announceReady = false } = {}) {
+        stopCooldownTimer();
+        cooldownEndsAtMs = 0;
+        if (cooldownEl) {
+            cooldownEl.textContent = "";
+            cooldownEl.hidden = true;
+        }
+        if (connectBtn) {
+            connectBtn.disabled = false;
+            delete connectBtn.dataset.cooldown;
+            connectBtn.textContent = "Link Discord";
+        }
+        if (announceReady) {
+            resultMessage = "";
+            setBadge("Not linked", "unlinked");
+            statusEl.textContent = "Discord rate-limit cooldown has ended. You can try linking your account again.";
+            if (retryBtn) retryBtn.hidden = true;
+        }
+    }
+
+    function renderCooldownTick() {
+        const remaining = Math.ceil((cooldownEndsAtMs - Date.now()) / 1000);
+        if (remaining <= 0) {
+            clearCooldownUi({ announceReady: true });
+            return;
+        }
+        const human = formatCooldownDuration(remaining);
+        const clock = formatClock(remaining);
+        const refSuffix = safeRef && isRateLimitedState ? ` (Ref: ${safeRef})` : "";
+        statusEl.textContent = `Discord is temporarily limiting connection requests. Please try again in ${human}.${refSuffix}`;
+        if (cooldownEl) {
+            cooldownEl.textContent = `Cooldown active · Next attempt available in ${clock}`;
+            cooldownEl.hidden = false;
+        }
+        setBadge("Rate limited", "cooldown");
+        connectForm.hidden = false;
+        disconnectForm.hidden = true;
+        guildBtn.hidden = true;
+        if (retryBtn) retryBtn.hidden = true;
+        if (connectBtn) {
+            connectBtn.disabled = true;
+            connectBtn.dataset.cooldown = "true";
+            connectBtn.textContent = `Wait ${clock}`;
+        }
+    }
+
+    function startCooldown(seconds) {
+        const bounded = Math.min(Math.max(1, Math.ceil(Number(seconds) || 0)), 86400);
+        stopCooldownTimer();
+        cooldownEndsAtMs = Date.now() + bounded * 1000;
+        renderCooldownTick();
+        cooldownTimerId = setInterval(renderCooldownTick, 1000);
+    }
+
+    function show(linked, username, cooldown) {
+        if (linked) {
+            clearCooldownUi();
+        }
+        const serverRetry =
+            !linked && cooldown && cooldown.active && Number(cooldown.retry_after) > 0
+                ? Number(cooldown.retry_after)
+                : 0;
+        const effectiveRetry = serverRetry || (!linked && isRateLimitedState ? parsedRetryAfter : 0);
+
         if (usernameEl) {
             if (linked && typeof username === "string" && username.trim()) {
                 usernameEl.textContent = `Connected as @${username.trim()}`;
@@ -925,7 +1041,22 @@ if (passwordForm) {
                 usernameEl.hidden = true;
             }
         }
-        setBadge(linked ? "Linked" : isErrorState ? "Needs attention" : "Not linked", linked ? "linked" : isErrorState ? "error" : "unlinked");
+
+        if (!linked && effectiveRetry > 0) {
+            startCooldown(effectiveRetry);
+            return;
+        }
+
+        clearCooldownUi();
+        statusEl.textContent =
+            resultMessage ||
+            (linked
+                ? "Your Discord account is linked to Learn2Play."
+                : "No Discord account is linked yet. Connect your account to verify server membership.");
+        setBadge(
+            linked ? "Linked" : isErrorState ? "Needs attention" : "Not linked",
+            linked ? "linked" : isErrorState ? "error" : "unlinked"
+        );
         connectForm.hidden = linked;
         disconnectForm.hidden = !linked;
         guildBtn.hidden = !linked;
@@ -947,7 +1078,7 @@ if (passwordForm) {
             });
             const data = await resp.json();
             if (!resp.ok || data?.ok !== true || typeof data.linked !== "boolean") throw 0;
-            show(data.linked, data.username);
+            show(data.linked, data.username, data.cooldown);
         } catch {
             statusEl.textContent = "Discord link status is unavailable. Reload or retry to check again.";
             setBadge("Unavailable", "error");
@@ -955,16 +1086,21 @@ if (passwordForm) {
         }
     }
 
-    connectForm?.addEventListener("submit", () => {
-        const btn = connectForm.querySelector("button");
-        if (btn) {
-            btn.disabled = true;
-            btn.textContent = "Connecting to Discord…";
+    connectForm?.addEventListener("submit", event => {
+        if (isCooldownActive() || isConnecting) {
+            event.preventDefault();
+            return;
+        }
+        isConnecting = true;
+        if (connectBtn) {
+            connectBtn.disabled = true;
+            connectBtn.textContent = "Connecting to Discord…";
         }
         setBadge("Connecting…", "loading");
     });
 
     retryBtn?.addEventListener("click", () => {
+        if (isCooldownActive() || isConnecting) return;
         resultMessage = "";
         if (!connectForm.hidden) {
             connectForm.requestSubmit();
@@ -989,7 +1125,7 @@ if (passwordForm) {
             const data = await resp.json();
             if (!resp.ok || data?.ok !== true || data.linked !== false) throw 0;
             resultMessage = "";
-            show(false, "");
+            show(false, "", null);
             guildEl.textContent = "";
         } catch {
             statusEl.textContent = "Discord could not be disconnected. Refresh the page and try again.";
