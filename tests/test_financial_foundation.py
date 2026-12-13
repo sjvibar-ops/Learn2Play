@@ -10,12 +10,12 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from __init__ import create_app
-from admin_audit import AuditAction, AuditReason, AuditTarget, record_admin_event
-from extensions import db
-from financial_ledger import allocate_payment, post_transaction
-from models import AdminAuditEvent, Appointment, LedgerAccount, LedgerTransaction, Payment, User, utcnow
-from payments import record_event
+from Backend import create_app
+from Backend.admin.admin_audit import AuditAction, AuditReason, AuditTarget, record_admin_event
+from Backend.extensions import db
+from Backend.finance.financial_ledger import allocate_payment, post_transaction
+from Backend.database.models import AdminAuditEvent, Appointment, LedgerAccount, LedgerTransaction, Payment, User, utcnow
+from Backend.finance.payments import record_event
 import test_attendance_postgres
 
 
@@ -50,7 +50,9 @@ def test_unsupported_currency_and_migration_head():
     with pytest.raises(ValueError):
         allocate_payment(Decimal("1.00"), "USD")
     graph = ScriptDirectory(str(Path(__file__).resolve().parents[1] / "migrations"))
-    assert graph.get_heads() == ["91e7afb630cd"]
+    assert graph.get_heads() == ["8c5d2e71a903"]
+    assert graph.get_revision("8c5d2e71a903").down_revision == "7a41e9c2d5b8"
+    assert graph.get_revision("7a41e9c2d5b8").down_revision == "6d91c4a8e2f0"
     assert graph.get_revision("6d91c4a8e2f0").down_revision == "83ca40c9f279"
     assert graph.get_revision("db71a6e5c902").down_revision == "c83d9f2a71e4"
     assert graph.get_revision("c83d9f2a71e4").down_revision == REMEDIATION.revision

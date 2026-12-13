@@ -24,7 +24,7 @@ from sqlalchemy.schema import UniqueConstraint
 try:
     from Backend import create_app
     from Backend.extensions import db
-    from Backend.models import (
+    from Backend.database.models import (
         Appointment,
         Credential,
         RoleApplication,
@@ -32,9 +32,9 @@ try:
         User,
     )
 except ImportError:
-    from __init__ import create_app
-    from extensions import db
-    from models import (
+    from Backend import create_app
+    from Backend.extensions import db
+    from Backend.database.models import (
         Appointment,
         Credential,
         RoleApplication,
@@ -1371,10 +1371,12 @@ class SchemaAndMigrationTests(unittest.TestCase):
             revisions[values["revision"]] = values["down_revision"]
         parents = {p for value in revisions.values() for p in (value if isinstance(value, tuple) else (value,)) if p}
         self.assertFalse(parents - revisions.keys(), "Migration graph contains an unknown parent")
-        self.assertEqual(set(revisions) - parents, {"91e7afb630cd"})
+        self.assertEqual(set(revisions) - parents, {"8c5d2e71a903"})
+        self.assertEqual(revisions["8c5d2e71a903"], "7a41e9c2d5b8")
+        self.assertEqual(revisions["7a41e9c2d5b8"], "6d91c4a8e2f0")
         self.assertEqual(revisions["6d91c4a8e2f0"], "83ca40c9f279")
         self.assertEqual(revisions["e6a1c9d84b20"], ("c1a82b7d43ef", "d2b7a4e9310c"))
-        self.assertEqual(len(revisions), 21)
+        self.assertEqual(len(revisions), 22)
 
     def test_role_application_unique_constraint_is_intact(self):
         uniques = [

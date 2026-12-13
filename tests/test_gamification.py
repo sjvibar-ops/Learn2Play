@@ -2,10 +2,10 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 import unittest
 
-from __init__ import create_app
-from extensions import db
-from models import Appointment, User, XpEvent, utcnow
-from routes import _balance_streak_from_events
+from Backend import create_app
+from Backend.extensions import db
+from Backend.database.models import Appointment, User, XpEvent, utcnow
+from Backend.routes.routes import _balance_streak_from_events
 from zoneinfo import ZoneInfo
 
 
@@ -146,8 +146,8 @@ class GamificationTests(unittest.TestCase):
 
 
   def test_dashboard_has_no_self_reported_xp_controls(self):
-    html = (Path(__file__).parents[1] / "templates" / "student" / "student-dashboard.html").read_text(encoding="utf-8")
-    js = (Path(__file__).parents[1] / "static" / "js" / "script.js").read_text(encoding="utf-8")
+    html = (Path(__file__).parents[1] / "Frontend" / "templates" / "student" / "student-dashboard.html").read_text(encoding="utf-8")
+    js = (Path(__file__).parents[1] / "Frontend" / "static" / "js" / "script.js").read_text(encoding="utf-8")
     self.assertNotIn("data-xp-amount", html)
     self.assertNotIn("gpResetProgress", html)
     self.assertIn("gpStreakCount", html)

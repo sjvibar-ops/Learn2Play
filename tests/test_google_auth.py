@@ -8,10 +8,10 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from flask_migrate import upgrade
 from sqlalchemy.exc import IntegrityError
 
-import google_oauth
-from __init__ import create_app
-from extensions import db
-from models import SocialAccount, User
+from Backend.auth import google_oauth
+from Backend import create_app
+from Backend.extensions import db
+from Backend.database.models import SocialAccount, User
 
 
 CLIENT_ID = "google-test-client"

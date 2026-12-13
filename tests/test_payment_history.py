@@ -8,8 +8,8 @@ from sqlalchemy.exc import SQLAlchemyError, DBAPIError
 from sqlalchemy.schema import CreateTable
 from sqlalchemy.dialects import postgresql
 from alembic.script import ScriptDirectory
-from extensions import db
-from models import Payment, PaymentEvent, utcnow
+from Backend.extensions import db
+from Backend.database.models import Payment, PaymentEvent, utcnow
 
 
 @pytest.fixture
@@ -190,11 +190,11 @@ def test_orm_and_raw_sql_update_delete_guards(f):
 
 
 def test_audit_insert_failure_rolls_back_submission_and_only_discards_new_upload(f):
-    from payments import record_event
+    from Backend.finance.payments import record_event
     def fail(*args, **kwargs):
         record_event(*args, **kwargs)
         raise SQLAlchemyError('isolated audit failure')
-    with patch('payments.record_event', side_effect=fail):
+    with patch('Backend.finance.payments.record_event', side_effect=fail):
         response = f.upload()
     assert response.status_code == 503
     assert f.payment.status == 'PENDING' and f.payment.submission_revision == 0
@@ -263,8 +263,8 @@ def test_legacy_submission_review_keeps_revision_zero_without_guessing_attempts(
 
 
 def test_history_events_do_not_authorize_payment_or_award_xp(f):
-    from models import XpEvent
-    from payments import record_event
+    from Backend.database.models import XpEvent
+    from Backend.finance.payments import record_event
     # Even an inconsistent privileged audit insertion cannot authorize payment.
     event = record_event(f.payment, 'VERIFIED', 'SUBMITTED', f.admin.id)
     event.new_status = 'VERIFIED'
@@ -282,7 +282,7 @@ def test_history_events_do_not_authorize_payment_or_award_xp(f):
 def test_new_migration_is_additive_frozen_and_single_head_without_execution():
     root = Path(__file__).resolve().parents[1]
     scripts = ScriptDirectory(str(root/'migrations'))
-    assert scripts.get_heads() == ['91e7afb630cd']
+    assert scripts.get_heads() == ['8c5d2e71a903']
     assert scripts.get_revision('e9b7c2d41a60').down_revision == 'c7e4a1b92d60'
     source = (root/'migrations/versions/e9b7c2d41a60_payment_audit_history.py').read_text(encoding='utf-8')
     tree = ast.parse(source)
@@ -296,7 +296,7 @@ def test_new_migration_is_additive_frozen_and_single_head_without_execution():
     assert 'REFERENCES payments (id) ON DELETE RESTRICT' in ddl
     assert 'uq_payment_event_revision_type' in ddl
 
-    from models import PAYMENT_EVENT_POSTGRES_GUARDS
+    from Backend.database.models import PAYMENT_EVENT_POSTGRES_GUARDS
     frozen_sql = {
         " ".join(node.args[0].value.split())
         for node in ast.walk(tree)

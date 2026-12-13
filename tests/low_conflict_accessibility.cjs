@@ -13,7 +13,7 @@ function element() {
     focus() { this.focusCount = (this.focusCount || 0) + 1; },
     replaceChildren(){}, querySelector: () => null, contains: () => false };
 }
-const source = name => fs.readFileSync(path.join(__dirname, "../static/js", name), "utf8");
+const source = name => fs.readFileSync(path.join(__dirname, "../Frontend/static/js", name), "utf8");
 async function loginControls() {
   const ids = ["form", "email", "password", "submit", "btnLabel", "note", "eyeBtn", "eyeOpen", "eyeClosed", "remember", "forgot"];
   const els = Object.fromEntries(ids.map(id => [id, element()]));

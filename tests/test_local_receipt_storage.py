@@ -4,10 +4,10 @@ from decimal import Decimal
 
 import pytest
 
-from __init__ import create_app
-from extensions import db
-from models import Appointment, Payment, User, utcnow
-from payments import LocalPrivateReceiptStorage, new_payment
+from Backend import create_app
+from Backend.extensions import db
+from Backend.database.models import Appointment, Payment, User, utcnow
+from Backend.finance.payments import LocalPrivateReceiptStorage, new_payment
 
 
 PNG = bytes.fromhex(

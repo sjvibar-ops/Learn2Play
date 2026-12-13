@@ -9,10 +9,10 @@ from unittest.mock import Mock
 import pytest
 from sqlalchemy import inspect
 
-from __init__ import create_app
-from config import Config
-from extensions import db
-from models import AdminAuditEvent, RoleApplication, User
+from Backend import create_app
+from Backend.config import Config
+from Backend.extensions import db
+from Backend.database.models import AdminAuditEvent, RoleApplication, User
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,8 +38,8 @@ def test_default_local_database_selection(monkeypatch):
     subprocess.run(
         [sys.executable, "-c", """
 from pathlib import Path
-from app import app
-from extensions import db
+from Backend.app import app
+from Backend.extensions import db
 with app.app_context():
     assert db.engine.dialect.name == "sqlite"
     assert Path(db.engine.url.database) == Path.cwd() / "learn2play.db"
@@ -76,7 +76,7 @@ def test_student_registration_and_duplicate_lookup(registration_app):
 @pytest.mark.parametrize("role", ["mentor", "coach"])
 def test_provider_registration_fields_cannot_grant_roles_or_create_applications(registration_app, monkeypatch, role):
     bucket = Mock()
-    monkeypatch.setattr("routes.credentials_bucket", lambda: bucket)
+    monkeypatch.setattr("Backend.routes.routes.credentials_bucket", lambda: bucket)
     client = registration_app.test_client()
     data = registration_data(role)
     data.update(registration_intent=role, is_admin="true",
@@ -148,8 +148,7 @@ def test_admin_account_changes_require_boolean_and_record_actual_decisions(regis
 
 
 def test_package_error_handler_rolls_back_and_preserves_responses(monkeypatch):
-    monkeypatch.syspath_prepend(str(ROOT.parent))
-    package = importlib.import_module(ROOT.name)
+    package = importlib.import_module("Backend")
     monkeypatch.setattr(package.Config, "SQLALCHEMY_DATABASE_URI", "sqlite://")
     monkeypatch.setattr(package.Config, "SQLALCHEMY_ENGINE_OPTIONS", {})
     app = package.create_app()

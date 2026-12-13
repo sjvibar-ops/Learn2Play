@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from __init__ import create_app
-from extensions import db
-from models import Appointment, MentorAvailability, User
+from Backend import create_app
+from Backend.extensions import db
+from Backend.database.models import Appointment, MentorAvailability, User
 
 
 @pytest.fixture
@@ -199,7 +199,7 @@ def test_booking_timezone_javascript():
 def test_in_progress_confirmed_booking_is_joinable_by_participants(app, monkeypatch):
     app.config.update(JAAS_APP_ID="fixture-app", JAAS_API_KEY_ID="fixture-key", JAAS_PRIVATE_KEY="fixture-only")
     start = datetime(2026, 11, 15, 16)
-    monkeypatch.setattr("routes.utcnow", lambda: start + timedelta(seconds=1))
+    monkeypatch.setattr("Backend.routes.routes.utcnow", lambda: start + timedelta(seconds=1))
     with app.app_context():
         learner = User(display_name="Learner", email="join-learner@example.test")
         learner.roles = ["student"]

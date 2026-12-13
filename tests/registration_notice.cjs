@@ -3,7 +3,7 @@ const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { runInNewContext } = require("node:vm");
 
-const source = readFileSync(join(__dirname, "../static/js/register.js"), "utf8");
+const source = readFileSync(join(__dirname, "../Frontend/static/js/register.js"), "utf8");
 
 async function checkSignup(intent, choices) {
   const elements = new Map();

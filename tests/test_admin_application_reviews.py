@@ -19,11 +19,11 @@ from sqlalchemy.exc import IntegrityError
 try:
     from Backend import create_app
     from Backend.extensions import db
-    from Backend.models import RoleApplication, RoleApplicationHistory, User
+    from Backend.database.models import RoleApplication, RoleApplicationHistory, User
 except ImportError:
-    from __init__ import create_app
-    from extensions import db
-    from models import RoleApplication, RoleApplicationHistory, User
+    from Backend import create_app
+    from Backend.extensions import db
+    from Backend.database.models import RoleApplication, RoleApplicationHistory, User
 
 
 PASSWORD = "Passw0rdOK"

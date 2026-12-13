@@ -1,15 +1,68 @@
-venv/
-.venv/
-__pycache__/
-*.py[cod]
+# Environment files (keep .env.example tracked)
 .env
 .env.*
+.env*
 !.env.example
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+
+# Python caches and packaging
+__pycache__/
+*.py[cod]
+*.pyo
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Test, lint, and coverage artifacts
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# Local SQLite databases
 *.db
+*.db-journal
+*.db-shm
+*.db-wal
 *.sqlite
 *.sqlite3
 learn2play.db
-instance/credentials/
+
+# Logs
+*.log
+logs/
+
+# Private keys and certificates
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Generated deployment/static build artifacts
 .vercel
-.env*
-!.env.example
+public/
+
+# Local private upload / receipt storage
+instance/credentials/
+instance/receipts/
+local_receipts/
+
+# Temporary and OS files
+*.tmp
+*.bak
+*.swp
+*~
+.DS_Store
+Thumbs.db

@@ -16,11 +16,11 @@ from flask import g, request_started
 try:
     from Backend import create_app
     from Backend.extensions import db
-    from Backend.models import Appointment, Credential, RoleApplication, User
+    from Backend.database.models import Appointment, Credential, RoleApplication, User
 except ImportError:
-    from __init__ import create_app
-    from extensions import db
-    from models import Appointment, Credential, RoleApplication, User
+    from Backend import create_app
+    from Backend.extensions import db
+    from Backend.database.models import Appointment, Credential, RoleApplication, User
 
 
 PASSWORD = "Passw0rdOK"

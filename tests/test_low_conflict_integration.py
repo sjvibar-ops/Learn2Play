@@ -1,8 +1,8 @@
 import unittest
 from flask import g
-from __init__ import create_app
-from extensions import db
-from models import Appointment, User
+from Backend import create_app
+from Backend.extensions import db
+from Backend.database.models import Appointment, User
 from datetime import datetime
 
 

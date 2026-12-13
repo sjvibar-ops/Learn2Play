@@ -16,7 +16,7 @@ function node() {
 }
 
 async function main() {
-  const template = readFileSync(join(__dirname, "..", "templates/admin/dashboard.html"), "utf8");
+  const template = readFileSync(join(__dirname, "..", "Frontend/templates/admin/dashboard.html"), "utf8");
   const match = template.match(/<script>\s*([\s\S]*?)<\/script>/);
   assert.ok(match, "admin dashboard production script is present");
   const ids = ["dashboardStatus", "retryDashboard", "activityList", "sTotal", "sMentors", "sStudents",

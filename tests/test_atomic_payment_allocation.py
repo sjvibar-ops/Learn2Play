@@ -13,12 +13,12 @@ from flask_migrate import upgrade
 from sqlalchemy import event, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from __init__ import create_app
-from extensions import db, login_manager
-from provider_finance import allocation, balances, events
-from financial_ledger import _allocation_account, post_transaction
-from models import AdminAuditEvent, Appointment, LedgerAccount, LedgerLine, LedgerTransaction, Payment, PaymentEvent, User, utcnow
-from payments import record_event
+from Backend import create_app
+from Backend.extensions import db, login_manager
+from Backend.finance.provider_finance import allocation, balances, events
+from Backend.finance.financial_ledger import _allocation_account, post_transaction
+from Backend.database.models import AdminAuditEvent, Appointment, LedgerAccount, LedgerLine, LedgerTransaction, Payment, PaymentEvent, User, utcnow
+from Backend.finance.payments import record_event
 import test_attendance_postgres
 from test_payments import PNG
 
@@ -457,7 +457,7 @@ def test_authorization_switch_and_resubmitted_proof(migrated_postgres, monkeypat
     with client.session_transaction() as session:
         session["_user_id"] = str(student)
         session["_fresh"] = True
-    with patch("payments.receipts_bucket", return_value=MagicMock()):
+    with patch("Backend.finance.payments.receipts_bucket", return_value=MagicMock()):
         response = client.post(f"/api/payments/bookings/{booking}/submit", data={
             "method": "GCash", "transaction_reference": uuid4().hex,
             "receipt": (BytesIO(PNG), "current.png"),
@@ -484,7 +484,7 @@ def test_uncertain_commit_returns_existing_decision_on_retry(migrated_postgres):
         commit()
         raise SQLAlchemyError("fixture lost acknowledgement after commit")
 
-    with patch("payments.db.session.commit", side_effect=committed_without_acknowledgement):
+    with patch("Backend.finance.payments.db.session.commit", side_effect=committed_without_acknowledgement):
         assert approve(runtime, identities[2], payment).status_code == 503
     assert approve(runtime, identities[2], payment).json["already_approved"] is True
     with owner.app_context():
@@ -521,7 +521,7 @@ def test_database_rejects_wrong_allocation_shape_or_provenance(migrated_postgres
             payment_event_id=wrong_event if corruption == "event" else verification.id, lines=lines,
         )
 
-    from admin_audit import record_admin_event
+    from Backend.admin.admin_audit import record_admin_event
 
     def wrong_target(**fields):
         return record_admin_event(**(fields | {"target_id": historic}))
@@ -529,7 +529,7 @@ def test_database_rejects_wrong_allocation_shape_or_provenance(migrated_postgres
     target, replacement = ("record_admin_event", wrong_target) if corruption == "audit" else (
         "post_initial_allocation", incorrect_post,
     )
-    with patch(f"payments.{target}", side_effect=replacement):
+    with patch(f"Backend.finance.payments.{target}", side_effect=replacement):
         assert approve(runtime, identities[2], payment_id).status_code == 503
     assert_unapproved(owner, payment_id)
 

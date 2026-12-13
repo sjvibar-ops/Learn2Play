@@ -20,7 +20,7 @@ import render_development_preflight_catalog as preflight
 def dashboard_models():
     # Isolated Python does not add the repository directory to sys.path.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from models import Appointment, MentorAvailability, Payment, Report, RoleApplication, User, XpEvent
+    from Backend.database.models import Appointment, MentorAvailability, Payment, Report, RoleApplication, User, XpEvent
 
     return preflight.model_columns((User, RoleApplication, Appointment, Payment, XpEvent,
                                     MentorAvailability, Report))
@@ -28,7 +28,7 @@ def dashboard_models():
 
 PROJECT = "pxiwoowpoewxvnsjwfdw"
 EXPECTED_REVISION = "d2b7a4e9310c"
-EXPECTED_HEAD = "83ca40c9f279"
+EXPECTED_HEAD = "8c5d2e71a903"
 CA_FILE_ENV = "LEARN2PLAY_SUPABASE_CA_FILE"
 ROLES = ("anon", "authenticated", "service_role", "postgres", "learn2play_financial_runtime")
 IDENTITY = """

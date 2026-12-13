@@ -7,8 +7,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import DatabaseError
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateTable
-from extensions import db
-from models import Credential, RoleApplication, RoleApplicationHistory
+from Backend.extensions import db
+from Backend.database.models import Credential, RoleApplication, RoleApplicationHistory
 from test_provider_applications import BaseCase, FakeBucket, pdf_file
 
 

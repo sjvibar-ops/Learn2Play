@@ -3,10 +3,10 @@ from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
-from __init__ import create_app
-from extensions import db
-from models import Appointment, AttendanceEvent, Payment, User, XpEvent, utcnow
-from payments import new_payment
+from Backend import create_app
+from Backend.extensions import db
+from Backend.database.models import Appointment, AttendanceEvent, Payment, User, XpEvent, utcnow
+from Backend.finance.payments import new_payment
 
 
 class AttendanceIntegrationTests(unittest.TestCase):
@@ -239,7 +239,7 @@ class AttendanceIntegrationTests(unittest.TestCase):
                 db.session.flush()
                 db.session.add(XpEvent(user_id=self.student,appointment_id=appt.id,path=path,points=50,created_at=created))
             db.session.commit()
-        with patch('routes.datetime',wraps=datetime) as mocked:
+        with patch('Backend.routes.routes.datetime',wraps=datetime) as mocked:
             mocked.now.return_value=clock
             response=self.client(self.student).get('/api/student/progress')
             other=self.client(self.other).get('/api/student/progress')

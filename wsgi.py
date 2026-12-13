@@ -1,6 +1,5 @@
-"""WSGI entry point used by Flask's default app discovery."""
+"""WSGI entry point used by Gunicorn and Flask CLI."""
 
-if __package__:
-    from .app import app
-else:
-    from app import app
+from Backend.app import app
+
+__all__ = ["app"]

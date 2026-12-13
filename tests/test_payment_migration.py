@@ -5,8 +5,8 @@ from pathlib import Path
 
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
-from models import Payment
-from extensions import db
+from Backend.database.models import Payment
+from Backend.extensions import db
 
 
 class PaymentMigrationTests(unittest.TestCase):

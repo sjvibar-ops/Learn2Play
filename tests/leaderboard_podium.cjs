@@ -3,8 +3,8 @@ const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { runInNewContext } = require("node:vm");
 
-const source = readFileSync(join(__dirname, "../static/js/leaderboard.js"), "utf8");
-const stylesheet = readFileSync(join(__dirname, "../static/css/leaderboard.css"), "utf8");
+const source = readFileSync(join(__dirname, "../Frontend/static/js/leaderboard.js"), "utf8");
+const stylesheet = readFileSync(join(__dirname, "../Frontend/static/css/leaderboard.css"), "utf8");
 
 class FakeElement {
   constructor(tagName = "div") {

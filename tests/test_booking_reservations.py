@@ -6,8 +6,8 @@ import pytest
 from sqlalchemy import event
 from sqlalchemy.exc import SQLAlchemyError
 
-from extensions import db
-from models import Appointment, MentorAvailability, MentorUnavailableDate, Payment, RescheduleProposal, User, utcnow
+from Backend.extensions import db
+from Backend.database.models import Appointment, MentorAvailability, MentorUnavailableDate, Payment, RescheduleProposal, User, utcnow
 
 
 @pytest.fixture

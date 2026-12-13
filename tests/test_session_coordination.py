@@ -5,10 +5,10 @@ from threading import Barrier
 import pytest
 from flask_migrate import upgrade
 
-import discord_oauth as oauth
-from __init__ import create_app
-from extensions import db
-from models import (
+from Backend.discord import discord_oauth as oauth
+from Backend import create_app
+from Backend.extensions import db
+from Backend.database.models import (
     Appointment, DiscordAccount, DiscordRoom, DiscordRoomEvent, MentorAvailability,
     MentorUnavailableDate, Payment, RescheduleProposal, User, utcnow,
 )
@@ -17,7 +17,7 @@ from models import (
 def test_evidence_storage_fails_closed_for_public_or_unknown_bucket(monkeypatch):
     from unittest.mock import Mock
 
-    import routes
+    from Backend.routes import routes
 
     storage_client = Mock()
     monkeypatch.setenv("SUPABASE_URL", "https://storage.example.invalid")

@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import supabase_production_preflight as catalog
 
 
-EXPECTED_HEAD = "83ca40c9f279"
+EXPECTED_HEAD = "8c5d2e71a903"
 DIRECT_HOST = f"db.{catalog.DEVELOPMENT}.supabase.co"
 SEOUL_POOLER = re.compile(r"aws-\d+-ap-northeast-2\.pooler\.supabase\.com")
 FINANCIAL_FUNCTIONS = """

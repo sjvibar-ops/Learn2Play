@@ -5,8 +5,8 @@ from unittest.mock import patch
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 from alembic.script import ScriptDirectory
-from extensions import db
-from models import Appointment, Payment, PaymentEvent, XpEvent, utcnow
+from Backend.extensions import db
+from Backend.database.models import Appointment, Payment, PaymentEvent, XpEvent, utcnow
 
 
 @pytest.fixture
@@ -234,7 +234,7 @@ def test_cancelled_and_rejected_sessions_stay_blocked_for_payment_jaas_and_atten
     for actor in (f.student,f.provider):
         f.login(actor)
         assert f.client.get(f'/api/sessions/{f.booking.id}/join').status_code == 403
-        with patch('routes.create_jaas_participant_token') as token:
+        with patch('Backend.routes.routes.create_jaas_participant_token') as token:
             assert f.client.get(f'/sessions/{f.booking.id}/meeting').status_code == 403
             token.assert_not_called()
         for action in ('complete','confirm-attendance','dispute-attendance','accept'):
@@ -319,7 +319,7 @@ def test_csrf_and_admin_endpoint_validation(f):
 def test_reconciliation_migration_is_conservative_single_head_and_not_executed():
     root = Path(__file__).resolve().parents[1]
     graph = ScriptDirectory(str(root/'migrations'))
-    assert graph.get_heads() == ['91e7afb630cd']
+    assert graph.get_heads() == ['8c5d2e71a903']
     assert graph.get_revision('f4c2a8d91e70').down_revision == 'e9b7c2d41a60'
     source = (root/'migrations/versions/f4c2a8d91e70_payment_reconciliation.py').read_text(encoding='utf-8')
     tree = ast.parse(source)
@@ -341,7 +341,7 @@ def test_no_funds_requires_documented_check_and_reason(f,field):
 
 def test_reconciliation_preserves_attendance_dispute_and_confirmations(f):
     from datetime import timedelta
-    from models import AttendanceEvent
+    from Backend.database.models import AttendanceEvent
     prepare(f,'VERIFIED')
     f.booking.status = 'accepted'
     f.booking.start_time = utcnow()-timedelta(hours=2)
@@ -386,7 +386,7 @@ def test_payment_appearing_between_lock_reads_forces_retry_instead_of_missing_re
     prepare(f)
     original_count = PaymentEvent.query.count()
     # Simulate the initial Payment read predating a just-committed booking/payment.
-    with patch('reconciliation.locked_payment',return_value=None):
+    with patch('Backend.finance.reconciliation.locked_payment',return_value=None):
         assert ending(f).status_code == 409
     assert f.booking.status == 'accepted' and f.booking.ended_at is None
     assert f.payment.status == 'SUBMITTED' and f.payment.reconciliation_state == 'NOT_REQUIRED'
