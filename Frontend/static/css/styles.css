@@ -5470,10 +5470,29 @@ body.profile-body .profile-grid-layout .stat-card-item { background:#10131c; }
   border-color: rgba(248, 113, 113, 0.35);
   background: rgba(248, 113, 113, 0.1);
 }
+.discord-status-pill[data-state="cooldown"] {
+  color: var(--gold, #fbbf24);
+  border-color: rgba(251, 191, 36, 0.38);
+  background: rgba(251, 191, 36, 0.12);
+}
 .discord-status-pill[data-state="loading"] {
   color: var(--lavender, #a99dff);
   border-color: rgba(169, 157, 255, 0.35);
   background: rgba(124, 108, 245, 0.12);
+}
+.discord-cooldown-note {
+  margin: 0;
+  padding: 9px 12px;
+  border: 1px solid rgba(251, 191, 36, 0.28);
+  border-left: 3px solid var(--gold, #fbbf24);
+  border-radius: 8px;
+  background: rgba(251, 191, 36, 0.08);
+  color: var(--txt, #eef0f6);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.discord-cooldown-note[hidden] {
+  display: none !important;
 }
 .discord-account-username {
   margin: 0;
@@ -5500,4 +5519,7 @@ body.profile-body .profile-grid-layout .stat-card-item { background:#10131c; }
 .discord-connect-btn:disabled {
   opacity: 0.65;
   cursor: wait;
+}
+.discord-connect-btn[data-cooldown="true"]:disabled {
+  cursor: not-allowed;
 }

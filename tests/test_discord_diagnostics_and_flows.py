@@ -222,7 +222,10 @@ def test_token_exchange_http_errors_logged_safely(discord_app, monkeypatch, capl
     state = _start_connect(client)
     resp = client.get("/api/me/discord/callback", query_string={"state": state, "code": AUTH_CODE})
     assert resp.status_code == 302
-    assert "discord_link=unavailable" in resp.location
+    expected_link = "discord_link=rate_limited" if status_code == 429 else "discord_link=unavailable"
+    assert expected_link in resp.location
+    if status_code == 429:
+        assert "discord_retry_after=12" in resp.location
     assert "stage=token_exchange" in caplog.text
     assert f"error_code={expected_error_code}" in caplog.text
     assert f"http_status={status_code}" in caplog.text
@@ -444,3 +447,215 @@ def test_gunicorn_access_log_format_redacts_oauth_query_strings():
     }
     assert "/api/me/discord/callback" in sample
     assert "code=" not in sample and "state=" not in sample
+
+
+def test_http_429_json_headers_metadata_and_redaction(discord_app, monkeypatch, caplog):
+    caplog.set_level(logging.WARNING)
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "Retry-After": "1322.0",
+        "X-RateLimit-Limit": "5",
+        "X-RateLimit-Remaining": "0",
+        "X-RateLimit-Reset-After": "1322.5",
+        "X-RateLimit-Scope": "user",
+        "X-RateLimit-Global": "false",
+        "Server": "cloudflare",
+        "CF-Ray": "999999999999-SIN",
+    }
+    body = json.dumps(
+        {
+            "message": "raw-secret-rate-limit-message",
+            "retry_after": 1322.0,
+            "global": False,
+            "code": 20028,
+        }
+    ).encode("utf-8")
+
+    calls = {"token": 0}
+
+    def rate_limited_json(req, timeout=None):
+        calls["token"] += 1
+        assert req.get_method() == "POST"
+        assert req.full_url == oauth.DISCORD_TOKEN_URL
+        assert req.headers.get("Content-type") == "application/x-www-form-urlencoded"
+        raise _http_error(429, body=body, headers=headers)
+
+    monkeypatch.setattr(oauth, "urlopen", rate_limited_json)
+    client = _client(discord_app, 1)
+    state = _start_connect(client)
+    resp = client.get("/api/me/discord/callback", query_string={"state": state, "code": AUTH_CODE})
+    assert calls["token"] == 1  # Strictly one token exchange attempt; zero automatic retries
+    assert resp.status_code == 302
+    assert "discord_link=rate_limited" in resp.location
+    assert "discord_retry_after=1322" in resp.location
+
+    assert "event=discord_rate_limited" in caplog.text
+    assert "http_status=429" in caplog.text
+    assert "retry_after=1322.0" in caplog.text
+    assert "rate_limit_limit=5" in caplog.text
+    assert "rate_limit_remaining=0" in caplog.text
+    assert "rate_limit_reset_after=1322.5" in caplog.text
+    assert "rate_limit_scope=user" in caplog.text
+    assert "rate_limit_global=false" in caplog.text
+    assert "content_type=application/json" in caplog.text
+    assert "response_format=json" in caplog.text
+    assert "discord_error_code=20028" in caplog.text
+    assert "upstream_proxy_hint=discord_api_json" in caplog.text
+
+    for forbidden in ("raw-secret-rate-limit-message", "999999999999-SIN", CLIENT_SECRET, AUTH_CODE, state):
+        assert forbidden not in caplog.text + resp.location
+
+    # Status endpoint reports remaining cooldown for page refreshes
+    st = client.get("/api/me/discord").json
+    assert st["ok"] is True and st["linked"] is False
+    assert st["cooldown"]["active"] is True
+    assert 1300 <= st["cooldown"]["retry_after"] <= 1322
+
+    # Subsequent connect while cooldown is active is blocked server-side without hitting Discord
+    blocked_html = client.post("/api/me/discord/connect", headers={"Accept": "text/html"})
+    assert blocked_html.status_code == 303
+    assert "discord_link=rate_limited" in blocked_html.location
+    blocked_json = client.post("/api/me/discord/connect", headers={"Accept": "application/json"})
+    assert blocked_json.status_code == 429
+    assert int(blocked_json.headers["Retry-After"]) > 0
+    assert calls["token"] == 1
+
+
+def test_http_429_html_cloudflare_shared_scope_blocks_across_users(discord_app, monkeypatch, caplog):
+    caplog.set_level(logging.WARNING)
+    headers = {
+        "Content-Type": "text/html; charset=UTF-8",
+        "Retry-After": "2932",
+        "Server": "cloudflare",
+        "CF-Ray": "888888888888-SIN",
+    }
+    html_body = b"<!DOCTYPE html><html><head><title>Error 1015 | Cloudflare secret-ray-body</title></head><body>You are being rate limited</body></html>"
+
+    calls = {"token": 0}
+
+    def cloudflare_429(req, timeout=None):
+        calls["token"] += 1
+        raise _http_error(429, body=html_body, headers=headers)
+
+    monkeypatch.setattr(oauth, "urlopen", cloudflare_429)
+    user1 = _client(discord_app, 1)
+    user2 = _client(discord_app, 2)
+
+    state1 = _start_connect(user1)
+    r1 = user1.get("/api/me/discord/callback", query_string={"state": state1, "code": AUTH_CODE})
+    assert r1.status_code == 302
+    assert "discord_link=rate_limited" in r1.location
+    assert "discord_retry_after=2932" in r1.location
+    assert "content_type=text/html" in caplog.text
+    assert "response_format=html" in caplog.text
+    assert "upstream_proxy_hint=cloudflare_edge_429" in caplog.text
+    assert "secret-ray-body" not in caplog.text
+    assert "888888888888-SIN" not in caplog.text
+
+    # Confirmed Cloudflare edge 429 protects unrelated user2 from hammering Discord during shared cooldown
+    r2 = user2.post("/api/me/discord/connect", headers={"Accept": "application/json"})
+    assert r2.status_code == 429
+    assert r2.json["retry_after"] >= 2900
+    assert calls["token"] == 1
+
+
+def test_http_429_missing_headers_does_not_overclaim_or_block_unrelated_users(discord_app, monkeypatch, caplog):
+    caplog.set_level(logging.WARNING)
+    user1 = _client(discord_app, 1)
+    user2 = _client(discord_app, 2)
+
+    # User 1 receives 429 with NO rate-limit headers and NO Retry-After
+    monkeypatch.setattr(
+        oauth,
+        "urlopen",
+        lambda req, timeout=None: (_ for _ in ()).throw(_http_error(429, body=b"", headers={})),
+    )
+    state1 = _start_connect(user1)
+    r1 = user1.get("/api/me/discord/callback", query_string={"state": state1, "code": AUTH_CODE})
+    assert r1.status_code == 302
+    assert "discord_link=rate_limited" in r1.location
+    assert "discord_retry_after=60" in r1.location  # Safe fallback cooldown
+    assert "response_format=empty" in caplog.text
+    assert "upstream_proxy_hint=insufficient_headers" in caplog.text
+    assert "cloudflare_edge_429" not in caplog.text
+
+    # Unrelated User 2 is NOT blocked because the rate-limit scope is unknown
+    def ok_urlopen(req, timeout=None):
+        if req.full_url == oauth.DISCORD_TOKEN_URL:
+            return _fake_http_response({"access_token": ACCESS_TOKEN, "token_type": "Bearer"})
+        return _fake_http_response({"id": PROVIDER_DISCORD, "username": "coach_user"})
+
+    monkeypatch.setattr(oauth, "urlopen", ok_urlopen)
+    assert user2.get("/api/me/discord").json == {"ok": True, "linked": False}
+    state2 = _start_connect(user2)
+    r2 = user2.get("/api/me/discord/callback", query_string={"state": state2, "code": AUTH_CODE})
+    assert r2.status_code == 302
+    assert "discord_link=linked" in r2.location
+
+
+def test_cooldown_expiration_allows_successful_linking_afterward(discord_app, monkeypatch):
+    from Backend.discord import discord_guard as guard
+
+    now = [1_700_000_000.0]
+    monkeypatch.setattr(guard.time, "time", lambda: now[0])
+
+    monkeypatch.setattr(
+        oauth,
+        "urlopen",
+        lambda req, timeout=None: (_ for _ in ()).throw(
+            _http_error(429, body=b'{"retry_after":30}', headers={"Content-Type": "application/json", "Retry-After": "30"})
+        ),
+    )
+    client = _client(discord_app, 1)
+    state = _start_connect(client)
+    r_429 = client.get("/api/me/discord/callback", query_string={"state": state, "code": AUTH_CODE})
+    assert "discord_link=rate_limited" in r_429.location
+    assert client.post("/api/me/discord/connect", headers={"Accept": "application/json"}).status_code == 429
+
+    # Advance past the 30s cooldown
+    now[0] += 35.0
+    assert client.get("/api/me/discord").json == {"ok": True, "linked": False}
+
+    def ok_urlopen(req, timeout=None):
+        if req.full_url == oauth.DISCORD_TOKEN_URL:
+            return _fake_http_response({"access_token": ACCESS_TOKEN, "token_type": "Bearer"})
+        return _fake_http_response({"id": STUDENT_DISCORD, "username": "recovered_user"})
+
+    monkeypatch.setattr(oauth, "urlopen", ok_urlopen)
+    state_after = _start_connect(client)
+    r_ok = client.get("/api/me/discord/callback", query_string={"state": state_after, "code": AUTH_CODE})
+    assert r_ok.status_code == 302
+    assert "discord_link=linked" in r_ok.location
+
+
+def test_duplicate_concurrent_callback_across_workers_makes_only_one_token_request(discord_app, monkeypatch, caplog):
+    caplog.set_level(logging.WARNING)
+    token_calls = {"count": 0}
+
+    def ok_urlopen(req, timeout=None):
+        if req.full_url == oauth.DISCORD_TOKEN_URL:
+            token_calls["count"] += 1
+            return _fake_http_response({"access_token": ACCESS_TOKEN, "token_type": "Bearer"})
+        return _fake_http_response({"id": STUDENT_DISCORD, "username": "single_exchange"})
+
+    monkeypatch.setattr(oauth, "urlopen", ok_urlopen)
+    client = _client(discord_app, 1)
+    state = _start_connect(client)
+
+    # Snapshot the pre-callback session cookie state so a second concurrent request
+    # simulates a second Gunicorn worker receiving the same unpopped cookie simultaneously.
+    with client.session_transaction() as sess:
+        saved_record = dict(sess[oauth.SESSION_KEY])
+
+    r1 = client.get("/api/me/discord/callback", query_string={"state": state, "code": AUTH_CODE})
+    assert r1.status_code == 302 and "discord_link=linked" in r1.location
+    assert token_calls["count"] == 1
+
+    # Restore cookie to simulate Worker 2 processing a duplicate callback before Worker 1's Set-Cookie arrived
+    with client.session_transaction() as sess:
+        sess[oauth.SESSION_KEY] = saved_record
+    r2 = client.get("/api/me/discord/callback", query_string={"state": state, "code": AUTH_CODE})
+    assert r2.status_code == 302 and "discord_link=failed" in r2.location
+    assert token_calls["count"] == 1  # Zero duplicate token exchange sent to Discord!
+    assert "error_code=duplicate_callback_state" in caplog.text
+    assert state not in caplog.text
