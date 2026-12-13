@@ -1,7 +1,21 @@
 {% set r = reconciliation_payment %}
 {% set refund_status, options, allocated = reconciliation_view(r) %}
-<section class="payment-reconciliation" aria-label="Booking-end payment reconciliation">
-<h3>Booking-end reconciliation: {{ refund_status or r.reconciliation_state }}</h3>
+{% set effective_state = refund_status or r.reconciliation_state %}
+{% set is_admin_queue = current_user.is_admin and recon_transitions is defined %}
+{% set show_reconciliation = is_admin_queue or effective_state != 'NOT_REQUIRED' or r.appointment.status in ['cancelled', 'rejected'] or r.reconciliation_explanation %}
+{% set recon_labels = {
+  'NOT_REQUIRED': 'No reconciliation required',
+  'NEEDS_REVIEW': 'Under review',
+  'NO_FUNDS_RECEIVED': 'No funds received',
+  'REFUND_PENDING': 'Refund pending',
+  'REFUND_REVIEW': 'Refund under review',
+  'PARTIALLY_REFUNDED': 'Partially refunded',
+  'REFUNDED': 'Refunded',
+  'RETAINED': 'Payment retained'
+} %}
+{% if show_reconciliation %}
+<section class="payment-reconciliation" aria-label="Booking-end payment reconciliation" data-reconciliation-state="{{ effective_state }}">
+<h3>Booking-end reconciliation: {{ effective_state if is_admin_queue else recon_labels.get(effective_state, effective_state|replace('_', ' ')|title) }}</h3>
 <p>This is separate from payment verification. No money is moved by this application.</p>
 {% if r.appointment.status in ['cancelled','rejected'] %}
 <p>Booking {{ r.appointment.status }}{% if r.appointment.ended_at %} / {{ format_dt(r.appointment.ended_at) }} PHT{% else %} / ending time unavailable for this legacy booking{% endif %}.</p>
@@ -38,3 +52,4 @@
 <button type="submit">Record external confirmation / review outcome</button></form>{% endif %}
 {% endif %}
 </section>
+{% endif %}

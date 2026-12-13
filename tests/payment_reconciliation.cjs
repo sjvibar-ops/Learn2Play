@@ -126,14 +126,24 @@ function exerciseQrDisplay() {
   for (const complete of [false, true]) {
     for (const loaded of [false, true]) {
       const listeners = {};
+      const retryListeners = {};
       const elements = {
+        paymentQrStage: { dataset: { qrState: "loading" } },
+        paymentQrLoading: { hidden: false },
         paymentQr: {
-          complete, naturalWidth: complete && loaded ? 2 : 0,
+          complete,
+          naturalWidth: complete && loaded ? 268 : 0,
+          src: "/payments/bookings/1/qr",
+          dataset: { qrSrc: "/payments/bookings/1/qr" },
           addEventListener(name, callback) { listeners[name] = callback; },
         },
         paymentQrImage: { hidden: true },
         paymentQrInstructions: { hidden: true },
-        paymentQrUnavailable: { hidden: false },
+        paymentQrUnavailable: { hidden: true },
+        paymentQrRetry: {
+          disabled: false,
+          addEventListener(name, callback) { retryListeners[name] = callback; },
+        },
       };
       runInNewContext(source, {
         document: {
@@ -142,15 +152,42 @@ function exerciseQrDisplay() {
         },
       });
       if (!complete) {
+        // Slow loading state: loading indicator visible, image/instructions/error all hidden.
+        assert.equal(elements.paymentQrStage.dataset.qrState, "loading");
+        assert.equal(elements.paymentQrLoading.hidden, false);
         assert.equal(elements.paymentQrImage.hidden, true);
         assert.equal(elements.paymentQrInstructions.hidden, true);
-        assert.equal(elements.paymentQrUnavailable.hidden, false);
-        elements.paymentQr.naturalWidth = loaded ? 2 : 0;
+        assert.equal(elements.paymentQrUnavailable.hidden, true);
+        assert.equal(elements.paymentQrRetry.disabled, true);
+        elements.paymentQr.naturalWidth = loaded ? 268 : 0;
         listeners[loaded ? "load" : "error"]();
       }
+      assert.equal(elements.paymentQrStage.dataset.qrState, loaded ? "loaded" : "error");
+      assert.equal(elements.paymentQrLoading.hidden, true);
       assert.equal(elements.paymentQrImage.hidden, !loaded);
       assert.equal(elements.paymentQrInstructions.hidden, !loaded);
       assert.equal(elements.paymentQrUnavailable.hidden, loaded);
+      assert.equal(elements.paymentQrRetry.disabled, false);
+
+      if (!loaded) {
+        // Retry flow: clicking Retry returns to loading state with a cache-busting src and recovers on load.
+        retryListeners.click();
+        assert.equal(elements.paymentQrStage.dataset.qrState, "loading");
+        assert.equal(elements.paymentQrLoading.hidden, false);
+        assert.equal(elements.paymentQrImage.hidden, true);
+        assert.equal(elements.paymentQrInstructions.hidden, true);
+        assert.equal(elements.paymentQrUnavailable.hidden, true);
+        assert.equal(elements.paymentQrRetry.disabled, true);
+        assert.match(elements.paymentQr.src, /^\/payments\/bookings\/1\/qr\?_retry=\d+$/);
+
+        elements.paymentQr.naturalWidth = 268;
+        listeners.load();
+        assert.equal(elements.paymentQrStage.dataset.qrState, "loaded");
+        assert.equal(elements.paymentQrLoading.hidden, true);
+        assert.equal(elements.paymentQrImage.hidden, false);
+        assert.equal(elements.paymentQrInstructions.hidden, false);
+        assert.equal(elements.paymentQrUnavailable.hidden, true);
+      }
     }
   }
 }

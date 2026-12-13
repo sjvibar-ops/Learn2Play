@@ -2,18 +2,50 @@
   const feedback = document.getElementById("paymentFeedback");
   const qr = document.getElementById("paymentQr");
   if (qr) {
+    const stage = document.getElementById("paymentQrStage");
+    const loading = document.getElementById("paymentQrLoading");
     const image = document.getElementById("paymentQrImage");
     const unavailable = document.getElementById("paymentQrUnavailable");
     const instructions = document.getElementById("paymentQrInstructions");
-    const updateQrDisplay = () => {
-      const loaded = qr.naturalWidth > 0;
-      image.hidden = !loaded;
-      instructions.hidden = !loaded;
-      unavailable.hidden = loaded;
+    const retry = document.getElementById("paymentQrRetry");
+
+    const setQrState = state => {
+      const isLoading = state === "loading";
+      const isLoaded = state === "loaded";
+      const isError = state === "error";
+      if (stage && stage.dataset) stage.dataset.qrState = state;
+      if (loading) loading.hidden = !isLoading;
+      if (image) image.hidden = !isLoaded;
+      if (instructions) instructions.hidden = !isLoaded;
+      if (unavailable) unavailable.hidden = !isError;
+      if (retry) retry.disabled = isLoading;
     };
-    qr.addEventListener("load", updateQrDisplay);
-    qr.addEventListener("error", updateQrDisplay);
-    if (qr.complete) updateQrDisplay();
+
+    const handleLoad = () => {
+      setQrState(qr.naturalWidth > 0 ? "loaded" : "error");
+    };
+    const handleError = () => {
+      setQrState("error");
+    };
+
+    qr.addEventListener("load", handleLoad);
+    qr.addEventListener("error", handleError);
+
+    if (retry) {
+      retry.addEventListener("click", () => {
+        const baseSrc = (qr.dataset && qr.dataset.qrSrc) || qr.getAttribute?.("src") || qr.src || "";
+        if (!baseSrc) return;
+        setQrState("loading");
+        const separator = baseSrc.includes("?") ? "&" : "?";
+        qr.src = `${baseSrc}${separator}_retry=${Date.now()}`;
+      });
+    }
+
+    if (qr.complete) {
+      setQrState(qr.naturalWidth > 0 ? "loaded" : "error");
+    } else {
+      setQrState(loading ? "loading" : "error");
+    }
   }
   async function send(form, url, body, json = false) {
     const buttons = [...form.querySelectorAll("button")];
