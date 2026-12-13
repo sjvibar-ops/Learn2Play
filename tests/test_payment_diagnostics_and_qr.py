@@ -330,3 +330,81 @@ def test_centralized_qr_workflow_messages_and_educator_permission_boundaries(pay
     rej_html = student.get("/payments/bookings/1").get_data(as_text=True)
     assert "Reference number not visible on receipt" in rej_html
     assert "Resubmit payment proof" in rej_html
+
+
+def test_payment_detail_qr_states_staging_copy_and_reconciliation_visibility(payment_env):
+    app, payment_id = payment_env
+    student = _client(app, 1)
+
+    # 1. Staging detection must NOT infer staging solely from PAYMENT_DEMO=True
+    assert payments_mod.is_staging_payment_instructions({
+        "APP_ENV": "production",
+        "PAYMENT_DEMO": True,
+        "PAYMENT_INSTRUCTIONS": "Scan the GCash QR code in your GCash app.",
+    }) is False
+    assert payments_mod.is_staging_payment_instructions({
+        "APP_ENV": "production",
+        "PAYMENT_DEMO": False,
+        "PAYMENT_INSTRUCTIONS": "Staging only. Do not send money.",
+    }) is True
+    assert payments_mod.is_staging_payment_instructions({
+        "APP_ENV": "staging",
+        "PAYMENT_DEMO": False,
+        "PAYMENT_INSTRUCTIONS": "Scan the GCash QR code in your GCash app.",
+    }) is True
+
+    # 2. Accepted booking with staging instructions: QR state elements present, non-conflicting staging copy,
+    #    and NOT_REQUIRED reconciliation card hidden from student view.
+    app.config.update(
+        APP_ENV="production",
+        PAYMENT_DEMO=False,
+        PAYMENT_QR_BUCKET="payment-qr",
+        PAYMENT_QR_OBJECT="gcash-learn2play.png",
+        PAYMENT_INSTRUCTIONS="Staging only. Do not send money.",
+    )
+    staging_html = student.get("/payments/bookings/1").get_data(as_text=True)
+    assert 'id="paymentQrStage" data-qr-state="loading"' in staging_html
+    assert 'id="paymentQrLoading"' in staging_html
+    assert "Loading payment QR..." in staging_html
+    assert 'id="paymentQrImage" hidden' in staging_html
+    assert 'id="paymentQrUnavailable" hidden' in staging_html
+    assert 'id="paymentQrRetry"' in staging_html
+    assert "Staging only. Do not send money." in staging_html
+    assert "Informational booking amount:" in staging_html
+    assert "Send the exact amount" not in staging_html
+    assert "Use the exact amount" not in staging_html
+    assert "NOT_REQUIRED" not in staging_html
+    assert 'class="payment-reconciliation"' not in staging_html
+
+    # 3. Production instructions preserve normal payment guidance without staging banner
+    app.config.update(
+        APP_ENV="production",
+        PAYMENT_INSTRUCTIONS="Scan the Learn2Play GCash QR code and save your receipt screenshot.",
+    )
+    prod_html = student.get("/payments/bookings/1").get_data(as_text=True)
+    assert "Scan the Learn2Play GCash QR code and save your receipt screenshot." in prod_html
+    assert "Use the exact amount of" in prod_html
+    assert "Staging / Test Only" not in prod_html
+    assert "NOT_REQUIRED" not in prod_html
+
+    # 4. Verified payment displays confirmation banner and hides NOT_REQUIRED reconciliation card
+    with app.app_context():
+        payment = db.session.get(payments_mod.Payment, payment_id)
+        payment.status = "VERIFIED"
+        db.session.commit()
+    verified_html = student.get("/payments/bookings/1").get_data(as_text=True)
+    assert "Payment confirmed" in verified_html
+    assert "Open My Sessions to check when you can join" in verified_html
+    assert "NOT_REQUIRED" not in verified_html
+
+    # 5. Cancelled booking with NEEDS_REVIEW reconciliation shows human-readable label
+    with app.app_context():
+        booking = db.session.get(Appointment, 1)
+        payment = db.session.get(payments_mod.Payment, payment_id)
+        booking.status = "cancelled"
+        payment.reconciliation_state = "NEEDS_REVIEW"
+        db.session.commit()
+    cancelled_html = student.get("/payments/bookings/1").get_data(as_text=True)
+    assert 'class="payment-reconciliation"' in cancelled_html
+    assert "Booking-end reconciliation: Under review" in cancelled_html
+    assert "Booking-end reconciliation: NEEDS_REVIEW" not in cancelled_html

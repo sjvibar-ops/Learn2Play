@@ -38,6 +38,28 @@ MAX_RECEIPT_DIMENSION = 8192
 MAX_RECEIPT_PIXELS = 16_000_000
 QR_BUCKET_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 QR_OBJECT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:jpe?g|png)", re.IGNORECASE)
+_STAGING_INSTRUCTION_MARKERS = (
+    "do not send money",
+    "staging only",
+    "test only",
+    "do not pay",
+)
+
+
+def is_staging_payment_instructions(config=None):
+    """Detect whether non-production/staging payment safety messaging is active.
+
+    Does not infer staging solely from PAYMENT_DEMO; checks explicit staging
+    environment flags and staging/no-money safety warnings in PAYMENT_INSTRUCTIONS.
+    """
+    cfg = current_app.config if config is None else config
+    app_env = str(cfg.get("APP_ENV") or "").strip().lower()
+    if app_env == "staging":
+        return True
+    if str(os.environ.get("PAYMENT_STAGING", "")).strip().lower() == "true":
+        return True
+    instructions = str(cfg.get("PAYMENT_INSTRUCTIONS") or "").strip().lower()
+    return any(marker in instructions for marker in _STAGING_INSTRUCTION_MARKERS)
 
 PAYMENT_DIAGNOSTIC_CATEGORIES = frozenset(
     {
@@ -395,9 +417,15 @@ def student_payment(booking_id):
     payment = owned_payment(booking_id)
     if payment is None:
         return error("Payment not found.", 404)
-    return render_template("payments/detail.html", payment=payment, methods=METHODS,
-                           format_dt=format_dt_pht, can_submit=can_submit_payment(payment, payment.appointment),
-                           qr_configured=private_qr_asset() is not None)
+    return render_template(
+        "payments/detail.html",
+        payment=payment,
+        methods=METHODS,
+        format_dt=format_dt_pht,
+        can_submit=can_submit_payment(payment, payment.appointment),
+        qr_configured=private_qr_asset() is not None,
+        staging_payment_notice=is_staging_payment_instructions(current_app.config),
+    )
 
 
 @payments.get("/payments/bookings/<int:booking_id>/qr")
