@@ -1097,12 +1097,14 @@ def submit_my_application(role):
 
     created = False
     commit_started = False
+    
     try:
         applicant = User.query.filter_by(id=user_id).with_for_update().populate_existing().first()
         if applicant is None or not applicant.is_active:
             db.session.rollback()
             cleanup_credential_objects(intended_paths)
             return error("Account is unavailable.", 403)
+
         # Re-read under a row lock: the state may have changed during the uploads.
         row = (
             RoleApplication.query.filter_by(user_id=user_id, role=role)
@@ -1120,8 +1122,10 @@ def submit_my_application(role):
             db.session.rollback()
             cleanup_credential_objects(intended_paths)
             return error("This application already has the maximum number of files.", 409, field="proofs")
+
         now = utcnow()
         links_text = "\n".join(data["links"])
+
         if row is None:
             created = True
             row = RoleApplication(
@@ -1135,6 +1139,7 @@ def submit_my_application(role):
             )
             db.session.add(row)
             db.session.flush()
+
             history = RoleApplicationHistory(
                 actor_id=user_id,
                 application_id=row.id,
@@ -1170,6 +1175,7 @@ def submit_my_application(role):
             row.reviewed_by = None
             row.reviewed_at = None
             row.submitted_at = now
+
         db.session.add(history)
 
         for item in planned:
@@ -1179,9 +1185,28 @@ def submit_my_application(role):
                 original_name=item["name"],
                 stored_name=item["path"],
             ))
+
+        # Capture the actual database identity before saving history and credentials.
+        db_identity = db.session.connection().exec_driver_sql(
+            """
+            SELECT
+                current_user,
+                session_user,
+                current_role,
+                current_setting('role', true)
+            """
+        ).one()
+
+        current_app.logger.warning(
+            "Provider application pre-insert database identity: "
+            "current_user=%s session_user=%s current_role=%s role_setting=%s",
+            *db_identity,
+        )
+
         db.session.flush()
         commit_started = True
         db.session.commit()
+
 
     
     except IntegrityError:
