@@ -1183,6 +1183,7 @@ def submit_my_application(role):
         commit_started = True
         db.session.commit()
 
+    
     except IntegrityError:
         db.session.rollback()
         cleanup_uncommitted_application_objects(intended_paths, commit_started)
@@ -1191,6 +1192,7 @@ def submit_my_application(role):
             409,
             field="status",
         )
+
     except Exception as exc:
         db.session.rollback()
 
@@ -1201,6 +1203,27 @@ def submit_my_application(role):
             or getattr(diagnostic_error, "pgcode", None)
         )
         diag = getattr(diagnostic_error, "diag", None)
+
+        try:
+            db_identity = db.session.connection().exec_driver_sql(
+                """
+                SELECT
+                    current_user,
+                    session_user,
+                    current_role,
+                    current_setting('role', true)
+                """
+            ).one()
+
+            current_app.logger.error(
+                "Provider application database identity: "
+                "current_user=%s session_user=%s current_role=%s role_setting=%s",
+                *db_identity,
+            )
+        except Exception:
+            current_app.logger.exception(
+                "Could not retrieve provider application database identity"
+            )
 
         current_app.logger.error(
             "Provider application save failed: "
@@ -1222,6 +1245,7 @@ def submit_my_application(role):
         "message": f"Your {label} application was {verb} for review.",
         "application": serialize_application(current_user, role, row),
     }), (201 if created else 200)
+
 
 
 
