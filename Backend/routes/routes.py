@@ -1191,9 +1191,27 @@ def submit_my_application(role):
             409,
             field="status",
         )
-    except Exception:
+    except Exception as exc:
         db.session.rollback()
-        current_app.logger.warning("Saving the provider application failed; internal details suppressed.")
+
+        original = getattr(exc, "orig", None)
+        diagnostic_error = original if original is not None else exc
+        sqlstate = (
+            getattr(diagnostic_error, "sqlstate", None)
+            or getattr(diagnostic_error, "pgcode", None)
+        )
+        diag = getattr(diagnostic_error, "diag", None)
+
+        current_app.logger.error(
+            "Provider application save failed: "
+            "exception_type=%s sqlstate=%s constraint=%s table=%s column=%s",
+            type(exc).__name__,
+            sqlstate,
+            getattr(diag, "constraint_name", None),
+            getattr(diag, "table_name", None),
+            getattr(diag, "column_name", None),
+        )
+
         cleanup_uncommitted_application_objects(intended_paths, commit_started)
         return error("We couldn't save your application. Please try again.", 500)
 
